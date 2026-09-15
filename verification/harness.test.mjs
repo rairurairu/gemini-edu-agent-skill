@@ -224,8 +224,10 @@ test("provider sign-in content is never accepted or configured", async () => {
   assert.equal(isProviderSignInPage(page.state.url, "Provider Sign in Workforce Identity Pool"), true);
 });
 
-function fakeAuthPage({ host = "login.microsoftonline.com", emailCount = 1, passwordCount = 0, bodyText = "Sign in to your account" } = {}) {
+function fakeAuthPage({ host = "login.microsoftonline.com", emailCount = 1, passwordCount = 0, bodyText = "Sign in to your account", stages = null } = {}) {
   const state = { url: `https://${host}/common`, email: [], password: [], clicks: 0 };
+  let stage = 0;
+  const current = () => stages ? (stages[stage] || { emailCount: 0, passwordCount: 0 }) : { emailCount, passwordCount };
   const field = (count, values) => ({
     count: async () => count,
     nth: (index) => ({
@@ -238,11 +240,15 @@ function fakeAuthPage({ host = "login.microsoftonline.com", emailCount = 1, pass
     url: () => state.url,
     locator: (selector) => {
       if (selector === "body") return { innerText: async () => bodyText };
-      if (selector.includes('input[type="email"][name="loginfmt"]')) return field(emailCount, state.email);
-      if (selector.includes('input[type="password"][name="passwd"]')) return field(passwordCount, state.password);
+      if (selector.includes('input[type="email"][name="loginfmt"]')) return field(current().emailCount, state.email);
+      if (selector.includes('input[type="password"][name="passwd"]')) return field(current().passwordCount, state.password);
       if (selector.includes("#idSIButton9")) return {
         count: async () => 1,
-        nth: () => ({ isVisible: async () => true, click: async () => { state.clicks += 1; state.url = "https://vertexaisearch.cloud.google/home"; } })
+        nth: () => ({ isVisible: async () => true, click: async () => {
+          state.clicks += 1;
+          if (stages && stage < stages.length - 1) stage += 1;
+          else state.url = "https://vertexaisearch.cloud.google/home";
+        } })
       };
       return { count: async () => 0 };
     },
@@ -318,6 +324,22 @@ test("recognized email page fills only email", async () => {
   assert.deepEqual(page.state.email, ["synthetic@example.test"]);
   assert.deepEqual(page.state.password, []);
   delete process.env.GEMINI_BRIDGE_AUTO_LOGIN;
+});
+
+test("fresh Microsoft state prioritizes email when both fields are visible", async () => {
+  const page = fakeAuthPage({ stages: [{ emailCount: 1, passwordCount: 1 }, { emailCount: 0, passwordCount: 1 }] });
+  process.env.GEMINI_BRIDGE_AUTO_LOGIN = "true";
+  await authenticateIfNeeded(page, async () => ({ email: "synthetic@example.test", password: "synthetic-password" }));
+  assert.deepEqual(page.state.email, ["synthetic@example.test"]);
+  assert.deepEqual(page.state.password, ["synthetic-password"]);
+  assert.equal(page.state.clicks, 2);
+  delete process.env.GEMINI_BRIDGE_AUTO_LOGIN;
+});
+
+test("authenticationState uses progression to select password after email submission", async () => {
+  const page = fakeAuthPage({ emailCount: 1, passwordCount: 1 });
+  assert.equal((await authenticationState(page, { emailSubmitted: false, passwordSubmitted: false })).state, "EMAIL_REQUIRED");
+  assert.equal((await authenticationState(page, { emailSubmitted: true, passwordSubmitted: false })).state, "PASSWORD_REQUIRED");
 });
 
 test("recognized password page fills only password", async () => {

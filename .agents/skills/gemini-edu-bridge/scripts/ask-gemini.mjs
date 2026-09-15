@@ -103,14 +103,16 @@ async function visibleUnique(page, selector) {
   return visible[0] || null;
 }
 
-export async function authenticationState(page) {
+export async function authenticationState(page, progress = { emailSubmitted: false, passwordSubmitted: false }) {
   if (!isRecognizedAuthHost(page.url())) return { state: "UNKNOWN_HOST" };
   const bodyText = await page.locator("body").innerText().catch(() => "");
   if (authInteractionRequired(bodyText)) return { state: "INTERACTION_REQUIRED" };
   const email = await visibleUnique(page, 'input[type="email"][name="loginfmt"]');
   const password = await visibleUnique(page, 'input[type="password"][name="passwd"]');
+  if (email && !progress.emailSubmitted) return { state: "EMAIL_REQUIRED", email, password };
+  if (password && !progress.passwordSubmitted) return { state: "PASSWORD_REQUIRED", email, password };
   return {
-    state: password ? "PASSWORD_REQUIRED" : email ? "EMAIL_REQUIRED" : "INTERACTION_REQUIRED",
+    state: "INTERACTION_REQUIRED",
     email,
     password
   };
@@ -209,22 +211,30 @@ export async function authenticateIfNeeded(page, credentialProvider = loadCreden
   if (!isRecognizedAuthHost(page.url())) return false;
   if (!autoLoginEnabled()) throw Object.assign(new Error("Manual HKUST authentication is required."), { code: "AUTH_INTERACTION_REQUIRED" });
   const credentials = await credentialProvider();
+  const progress = { emailSubmitted: false, passwordSubmitted: false };
   try {
-    for (let step = 0; step < 4; step += 1) {
-      const state = await authenticationState(page);
+    for (let step = 0; step < 8; step += 1) {
+      const state = await authenticationState(page, progress);
       if (state.state === "UNKNOWN_HOST" || state.state === "INTERACTION_REQUIRED") {
         throw Object.assign(new Error("Manual authentication is required for this sign-in state."), { code: "AUTH_INTERACTION_REQUIRED" });
       }
       if (state.state === "EMAIL_REQUIRED") {
         await state.email.fill(credentials.email);
+        progress.emailSubmitted = true;
       } else if (state.state === "PASSWORD_REQUIRED") {
         await state.password.fill(credentials.password);
+        progress.passwordSubmitted = true;
       }
       const submit = await visibleUnique(page, '#idSIButton9, input[type="submit"][name="login"], button[type="submit"]');
       if (!submit) throw Object.assign(new Error("Manual authentication is required; no unambiguous sign-in control was found."), { code: "AUTH_INTERACTION_REQUIRED" });
       await submit.click();
+      if (state.state === "EMAIL_REQUIRED") progress.emailSubmitted = true;
+      if (state.state === "PASSWORD_REQUIRED") progress.passwordSubmitted = true;
       await page.waitForLoadState("domcontentloaded", { timeout: 15000 }).catch(() => {});
       if (isAllowedHost(page.url()) && new URL(page.url()).hostname.toLowerCase() !== HKUST_HOST) return true;
+      if (typeof page.waitForFunction === "function") {
+        await page.waitForFunction(() => document.readyState === "interactive" || document.readyState === "complete", undefined, { timeout: 5000 }).catch(() => {});
+      }
     }
     throw Object.assign(new Error("Authentication did not reach Gemini Enterprise."), { code: "AUTH_INTERACTION_REQUIRED" });
   } finally {
