@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import process from "node:process";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { readFile } from "node:fs/promises";
 
 const MODES = new Set(["general", "handoff", "log", "research", "review"]);
 const MAX_INPUT_BYTES = 128 * 1024;
@@ -115,25 +116,93 @@ export async function authenticationState(page) {
   };
 }
 
-async function loadCredentials() {
+export function credentialProviderEnvironment(environment = process.env) {
+  const childEnv = { ...environment };
+  const systemRoot = environment.SystemRoot || environment.WINDIR || "C:\\Windows";
+  childEnv.SystemRoot ??= systemRoot;
+  childEnv.WINDIR ??= systemRoot;
+  if (!childEnv.PSModulePath) {
+    const programFiles = environment.ProgramFiles || "C:\\Program Files";
+    const userProfile = environment.USERPROFILE || "";
+    childEnv.PSModulePath = [
+      `${systemRoot}\\System32\\WindowsPowerShell\\v1.0\\Modules`,
+      `${programFiles}\\WindowsPowerShell\\Modules`,
+      userProfile ? `${userProfile}\\Documents\\WindowsPowerShell\\Modules` : ""
+    ].filter(Boolean).join(";");
+  }
+  return childEnv;
+}
+
+function credentialError(code, message) {
+  return Object.assign(new Error(message), { code });
+}
+
+export function credentialProviderErrorCode(exitCode) {
+  if (exitCode === 42) return "AUTH_CREDENTIAL_DECRYPT_FAILED";
+  return "AUTH_CREDENTIAL_PROVIDER_FAILED";
+}
+
+async function readCredentialDocument(path) {
+  let text;
+  try {
+    text = await readFile(path, "utf8");
+  } catch {
+    throw credentialError("AUTH_CREDENTIALS_NOT_CONFIGURED", "HKUST credentials are not configured. Run scripts\\configure-credentials.ps1 on this Windows machine.");
+  }
+  let document;
+  try {
+    document = JSON.parse(text);
+  } catch {
+    throw credentialError("AUTH_CREDENTIALS_INVALID", "The HKUST credential file is not valid JSON.");
+  }
+  if (!document || typeof document !== "object" ||
+      typeof document.email !== "string" || !document.email.trim() ||
+      typeof document.password !== "string" || !document.password.trim()) {
+    throw credentialError("AUTH_CREDENTIALS_NOT_CONFIGURED", "HKUST credentials are not configured. Run scripts\\configure-credentials.ps1 on this Windows machine.");
+  }
+  return document;
+}
+
+export async function loadCredentials() {
   const path = process.env.GEMINI_BRIDGE_CREDENTIALS_PATH || DEFAULT_CREDENTIALS_PATH;
+  await readCredentialDocument(path);
   let output;
   try {
     output = await execFileAsync("powershell.exe", [
       "-NoProfile", "-NonInteractive", "-Command",
+      "$ErrorActionPreference='Stop'; " +
+      "$securityModule=Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\Modules\\Microsoft.PowerShell.Security\\Microsoft.PowerShell.Security.psd1'; " +
+      "try { Import-Module $securityModule -ErrorAction Stop } catch { exit 43 }; " +
+      "if (-not (Get-Command ConvertTo-SecureString -ErrorAction SilentlyContinue)) { exit 43 }; " +
+      "try { " +
       "$d=Get-Content -Raw -LiteralPath $env:GEMINI_BRIDGE_CREDENTIALS_PATH | ConvertFrom-Json; " +
       "$s=ConvertTo-SecureString $d.password; " +
+      "} catch { exit 42 }; " +
+      "try { " +
       "$b=[Runtime.InteropServices.Marshal]::SecureStringToBSTR($s); " +
-      "try { [Console]::Out.Write($d.email); [Console]::Out.Write([char]0); [Console]::Out.Write([Runtime.InteropServices.Marshal]::PtrToStringBSTR($b)) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }"
-    ], { env: { ...process.env, GEMINI_BRIDGE_CREDENTIALS_PATH: path }, windowsHide: true, maxBuffer: 16 * 1024 });
-  } catch {
-    throw Object.assign(new Error("HKUST credentials are not configured. Run scripts\\configure-credentials.ps1 on this Windows machine."), { code: "AUTH_CREDENTIALS_NOT_CONFIGURED" });
+      "[Console]::Out.Write($d.email); [Console]::Out.Write([char]0); " +
+      "[Console]::Out.Write([Runtime.InteropServices.Marshal]::PtrToStringBSTR($b)); " +
+      "[Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b); " +
+      "} catch { exit 43 }"
+    ], { env: credentialProviderEnvironment({ ...process.env, GEMINI_BRIDGE_CREDENTIALS_PATH: path }), windowsHide: true, maxBuffer: 16 * 1024 });
+  } catch (error) {
+    if (error.code === 42) throw credentialError(credentialProviderErrorCode(error.code), "HKUST credential DPAPI decryption failed.");
+    throw credentialError("AUTH_CREDENTIAL_PROVIDER_FAILED", "The local HKUST credential provider failed.");
   }
   const separator = output.stdout.indexOf("\0");
   if (separator <= 0 || separator === output.stdout.length - 1) {
-    throw Object.assign(new Error("HKUST credentials are not configured. Run scripts\\configure-credentials.ps1 on this Windows machine."), { code: "AUTH_CREDENTIALS_NOT_CONFIGURED" });
+    throw credentialError("AUTH_CREDENTIAL_PROVIDER_FAILED", "The local HKUST credential provider returned an invalid result.");
   }
   return { email: output.stdout.slice(0, separator), password: output.stdout.slice(separator + 1) };
+}
+
+export async function credentialProviderSelfTest() {
+  const path = process.env.GEMINI_BRIDGE_CREDENTIALS_PATH || DEFAULT_CREDENTIALS_PATH;
+  await readCredentialDocument(path);
+  const credentials = await loadCredentials();
+  credentials.email = "";
+  credentials.password = "";
+  return { ok: true, credentialFile: true, schemaValid: true, providerStarted: true, decryptSucceeded: true };
 }
 
 export async function authenticateIfNeeded(page, credentialProvider = loadCredentials) {

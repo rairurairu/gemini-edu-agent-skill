@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -16,6 +17,9 @@ import {
   authenticationState,
   authenticateIfNeeded,
   autoLoginEnabled,
+  credentialProviderEnvironment,
+  credentialProviderErrorCode,
+  loadCredentials,
   formatError,
   isAuthenticationRequired,
   isProviderSignInPage,
@@ -271,6 +275,39 @@ test("missing local credentials returns AUTH_CREDENTIALS_NOT_CONFIGURED", async 
   } finally {
     if (previous === undefined) delete process.env.GEMINI_BRIDGE_AUTO_LOGIN;
     else process.env.GEMINI_BRIDGE_AUTO_LOGIN = previous;
+  }
+});
+
+test("credential provider restores missing Windows environment variables", () => {
+  const restored = credentialProviderEnvironment({ PATH: "synthetic-path" });
+  assert.equal(restored.SystemRoot, "C:\\Windows");
+  assert.equal(restored.WINDIR, "C:\\Windows");
+  assert.equal(restored.PATH, "synthetic-path");
+  assert.equal(credentialProviderEnvironment({ SystemRoot: "D:\\Windows", WINDIR: "E:\\Windows" }).SystemRoot, "D:\\Windows");
+  assert.equal(credentialProviderEnvironment({ SystemRoot: "D:\\Windows", WINDIR: "E:\\Windows" }).WINDIR, "E:\\Windows");
+});
+
+test("credential provider classifies stable subprocess failures", () => {
+  assert.equal(credentialProviderErrorCode(42), "AUTH_CREDENTIAL_DECRYPT_FAILED");
+  assert.equal(credentialProviderErrorCode(43), "AUTH_CREDENTIAL_PROVIDER_FAILED");
+  assert.equal(credentialProviderErrorCode("spawn-failed"), "AUTH_CREDENTIAL_PROVIDER_FAILED");
+});
+
+test("credential file classification distinguishes missing, malformed, and absent fields", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "gemini-credentials-"));
+  const path = join(directory, "hkust.json");
+  const previous = process.env.GEMINI_BRIDGE_CREDENTIALS_PATH;
+  try {
+    process.env.GEMINI_BRIDGE_CREDENTIALS_PATH = path;
+    await assert.rejects(() => loadCredentials(), { code: "AUTH_CREDENTIALS_NOT_CONFIGURED" });
+    await writeFile(path, "{");
+    await assert.rejects(() => loadCredentials(), { code: "AUTH_CREDENTIALS_INVALID" });
+    await writeFile(path, JSON.stringify({ email: "synthetic@example.test" }));
+    await assert.rejects(() => loadCredentials(), { code: "AUTH_CREDENTIALS_NOT_CONFIGURED" });
+  } finally {
+    if (previous === undefined) delete process.env.GEMINI_BRIDGE_CREDENTIALS_PATH;
+    else process.env.GEMINI_BRIDGE_CREDENTIALS_PATH = previous;
+    await rm(directory, { recursive: true, force: true });
   }
 });
 
