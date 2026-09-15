@@ -6,6 +6,9 @@ import process from "node:process";
 const MODES = new Set(["general", "handoff", "log", "research", "review"]);
 const MAX_INPUT_BYTES = 128 * 1024;
 const DEFAULT_CDP = "http://127.0.0.1:9222";
+const DEFAULT_ENTERPRISE_URL = "https://gemini.google.com/";
+const MODEL_RESPONSE_SELECTOR = "main [data-message-author-role='model'], main [data-testid='model-response'], main [data-testid='response-model']";
+const GENERATION_SELECTOR = "button:enabled, [role='button']:not([aria-disabled='true'])";
 const modeInstructions = {
   general: "",
   handoff: "\nReturn a compact result intended for another coding agent. Separate confirmed facts from hypotheses. Do not repeat the input. Include actionable technical information only.",
@@ -68,6 +71,31 @@ export function bridgeErrorCode(error) {
   return error.code || (error.name === "TimeoutError" ? "TIMEOUT" : "BRIDGE_FAILED");
 }
 
+export function allowedHosts() {
+  return (process.env.GEMINI_BRIDGE_ALLOWED_HOSTS || "gemini.google.com")
+    .split(",")
+    .map((host) => host.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+export function validateEnterpriseUrl(value = process.env.GEMINI_ENTERPRISE_URL || DEFAULT_ENTERPRISE_URL) {
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(value);
+  } catch {
+    throw Object.assign(new Error("GEMINI_ENTERPRISE_URL is not a valid URL."), { code: "INVALID_URL" });
+  }
+  if (!["http:", "https:"].includes(parsedUrl.protocol) || parsedUrl.username || parsedUrl.password) {
+    throw Object.assign(new Error("GEMINI_ENTERPRISE_URL must be an HTTP(S) URL without credentials."), { code: "INVALID_URL" });
+  }
+  const hostname = parsedUrl.hostname.toLowerCase();
+  const permitted = allowedHosts().some((host) => hostname === host || hostname.endsWith(`.${host}`));
+  if (!permitted) {
+    throw Object.assign(new Error(`Gemini host "${hostname}" is not allowed. Add it to GEMINI_BRIDGE_ALLOWED_HOSTS to explicitly allow it.`), { code: "HOST_NOT_ALLOWED" });
+  }
+  return parsedUrl;
+}
+
 async function readPrompt(options) {
   let input = options.prompt;
   if (options.stdin) {
@@ -101,7 +129,9 @@ async function getPromptField(page) {
 }
 
 async function textOf(locator) {
-  return (await locator.innerText().catch(() => "")).trim();
+  const visibleText = await locator.innerText().catch(() => "");
+  if (visibleText.trim()) return visibleText.trim();
+  return (await locator.textContent().catch(() => "")).trim();
 }
 
 export function selectResponseText(candidates, beforeText = "") {
@@ -112,27 +142,86 @@ export function selectResponseText(candidates, beforeText = "") {
   throw Object.assign(new Error("Could not identify the final Gemini response."), { code: "RESPONSE_NOT_FOUND" });
 }
 
-export async function extractResponse(page, beforeText) {
-  const candidates = [
-    page.locator("main [data-message-author-role='model']"),
-    page.locator("main [data-testid*='model'], main [data-testid*='response']"),
-    page.locator("main article"),
-    page.locator("main")
-  ];
+async function modelMessages(page) {
+  return page.locator(MODEL_RESPONSE_SELECTOR);
+}
+
+export async function captureModelBaseline(page) {
+  const locator = await modelMessages(page);
+  const count = await locator.count();
   const texts = [];
-  for (const candidate of candidates) {
-    if (await candidate.count()) texts.push(await textOf(candidate.last()));
+  for (let index = 0; index < count; index += 1) texts.push(await textOf(locator.nth(index)));
+  const controls = page.locator(GENERATION_SELECTOR).filter({ hasText: /stop|cancel|generating/i });
+  return { count, texts, generationControlCount: await controls.count() };
+}
+
+async function getNewModelResponse(page, baseline) {
+  const locator = await modelMessages(page);
+  const count = await locator.count();
+  if (count <= baseline.count) return null;
+  const response = locator.nth(baseline.count);
+  const text = await textOf(response);
+  return { locator: response, text };
+}
+
+export async function extractResponse(page, baseline) {
+  const response = await getNewModelResponse(page, baseline);
+  if (!response || !response.text) {
+    const count = await (await modelMessages(page)).count();
+    throw Object.assign(new Error(`Could not identify the newly generated Gemini response (${count} model messages; baseline ${baseline.count}).`), { code: "RESPONSE_NOT_FOUND" });
   }
-  return selectResponseText(texts, beforeText);
+  return response.text;
+}
+
+async function generationControl(page) {
+  return firstVisible(page, [
+    () => page.getByRole("button", { name: /stop|cancel|generating/i }),
+    () => page.locator(GENERATION_SELECTOR).filter({ hasText: /stop|cancel|generating/i })
+  ]);
+}
+
+export async function waitForGenerationStart(page, baseline) {
+  await page.waitForFunction(({ selector, count, controlCount }) => {
+    const models = document.querySelectorAll(selector);
+    const controls = [...document.querySelectorAll("button, [role='button']")]
+      .filter((element) => !element.hasAttribute("disabled") && !element.getAttribute("aria-disabled"))
+      .filter((element) => /stop|cancel|generating/i.test(element.textContent || ""));
+    return models.length > count || controls.length > controlCount;
+  }, { selector: MODEL_RESPONSE_SELECTOR, count: baseline.count, controlCount: baseline.generationControlCount }, { timeout: 30000, polling: "raf" }).catch((error) => {
+    if (error.name === "TimeoutError") throw Object.assign(new Error("Gemini generation did not start."), { code: "TIMEOUT" });
+    throw error;
+  });
+}
+
+export async function waitForGenerationFinish(page, baseline, startedWithControl) {
+  const response = page.locator(MODEL_RESPONSE_SELECTOR).nth(baseline.count);
+  try {
+    await response.waitFor({ state: "attached", timeout: 90000 });
+    if (startedWithControl) {
+      const control = await generationControl(page);
+      if (control) await control.waitFor({ state: "hidden", timeout: 90000 });
+      return;
+    }
+    await page.waitForFunction(({ selector, count }) => {
+      const element = document.querySelectorAll(selector)[count];
+      if (!element) return false;
+      const current = (element.textContent || "").trim();
+      if (!current) return false;
+      const state = window.__geminiBridgeGenerationState ||= {};
+      if (state.text === current) return performance.now() - state.changedAt >= 400;
+      state.text = current;
+      state.changedAt = performance.now();
+      return false;
+    }, { selector: MODEL_RESPONSE_SELECTOR, count: baseline.count }, { timeout: 90000, polling: "raf" });
+  } catch (error) {
+    if (error.name === "TimeoutError") throw Object.assign(new Error("Timed out waiting for Gemini generation to finish."), { code: "TIMEOUT" });
+    throw error;
+  }
 }
 
 async function run(prompt) {
   const cdpUrl = process.env.GEMINI_BRIDGE_CDP_URL || DEFAULT_CDP;
-  const enterpriseUrl = process.env.GEMINI_ENTERPRISE_URL;
-  if (!enterpriseUrl) throw Object.assign(new Error("GEMINI_ENTERPRISE_URL is not configured."), { code: "URL_NOT_CONFIGURED" });
-  let parsedUrl;
-  try { parsedUrl = new URL(enterpriseUrl); } catch { throw Object.assign(new Error("GEMINI_ENTERPRISE_URL is not a valid URL."), { code: "INVALID_URL" }); }
-  if (!["http:", "https:"].includes(parsedUrl.protocol)) throw Object.assign(new Error("GEMINI_ENTERPRISE_URL must use HTTP(S)."), { code: "INVALID_URL" });
+  const parsedUrl = validateEnterpriseUrl();
 
   let browser;
   try {
@@ -146,7 +235,7 @@ async function run(prompt) {
     let page = context.pages().find((candidate) => candidate.url().startsWith(parsedUrl.origin));
     if (!page) page = await context.newPage();
     try {
-      await page.goto(enterpriseUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
+      await page.goto(parsedUrl.href, { waitUntil: "domcontentloaded", timeout: 30000 });
     } catch (error) {
       if (error.name === "TimeoutError") throw Object.assign(new Error("Timed out loading Gemini Enterprise."), { code: "TIMEOUT" });
       throw error;
@@ -155,7 +244,7 @@ async function run(prompt) {
     const field = await page.waitForFunction(() => Boolean(document.querySelector("textarea, [contenteditable='true'], input[type='text']")), { timeout: 15000 })
       .then(() => getPromptField(page));
     if (!field) throw Object.assign(new Error("Gemini prompt field was not found."), { code: "PROMPT_FIELD_NOT_FOUND" });
-    const before = await textOf(page.locator("main"));
+    const baseline = await captureModelBaseline(page);
     await field.fill(prompt);
     const send = await firstVisible(page, [
       () => page.getByRole("button", { name: /send|submit/i }),
@@ -163,14 +252,11 @@ async function run(prompt) {
     ]);
     if (send) await send.click();
     else await field.press("Enter");
-    await page.waitForFunction((oldText) => document.body.innerText.length > oldText, before.length, { timeout: 10000 }).catch(() => {});
-    try {
-      await page.waitForFunction(() => !Array.from(document.querySelectorAll("button")).some((button) => /stop|cancel|generating/i.test(button.innerText) && !button.disabled), { timeout: 90000 });
-    } catch (error) {
-      if (error.name === "TimeoutError") throw Object.assign(new Error("Timed out waiting for Gemini generation to finish."), { code: "TIMEOUT" });
-      throw error;
-    }
-    return await extractResponse(page, before);
+    await waitForGenerationStart(page, baseline);
+    const startedWithControl = Boolean(await generationControl(page));
+    await page.locator(MODEL_RESPONSE_SELECTOR).nth(baseline.count).waitFor({ state: "attached", timeout: 30000 });
+    await waitForGenerationFinish(page, baseline, startedWithControl);
+    return await extractResponse(page, baseline);
   } finally {
     await browser?.close();
   }

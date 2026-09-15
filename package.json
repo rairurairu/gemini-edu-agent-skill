@@ -9,7 +9,7 @@
   ],
   "scripts": {
     "verify": "node --test verification/*.test.mjs",
-    "verify:live": "node .agents/skills/gemini-edu-bridge/scripts/doctor.mjs && node .agents/skills/gemini-edu-bridge/scripts/ask-gemini.mjs --prompt \"Return exactly: LIVE_VERIFICATION_OK\" --mode general"
+    "verify:live": "node verification/verify-live.mjs"
   },
   "engines": {
     "node": ">=20"

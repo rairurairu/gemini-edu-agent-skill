@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   bridgeErrorCode,
   buildPrompt,
@@ -10,6 +13,7 @@ import {
   isAuthenticationRequired,
   selectResponseText
 } from "../.agents/skills/gemini-edu-bridge/scripts/ask-gemini.mjs";
+import { copySkill } from "../.agents/skills/gemini-edu-bridge/scripts/install.mjs";
 
 const script = fileURLToPath(new URL("../.agents/skills/gemini-edu-bridge/scripts/ask-gemini.mjs", import.meta.url));
 
@@ -64,15 +68,15 @@ test("response parsing selects the final non-empty response", () => {
   assert.throws(() => selectResponseText(["navigation"], "navigation"), { code: "RESPONSE_NOT_FOUND" });
 });
 
-test("invalid configuration returns structured JSON", async () => {
-  const result = await runCli(["--prompt", "hello"], "", { GEMINI_ENTERPRISE_URL: "" });
+test("unexpected host returns structured JSON", async () => {
+  const result = await runCli(["--prompt", "hello"], "", { GEMINI_ENTERPRISE_URL: "https://unexpected.example/" });
   assert.notEqual(result.code, 0);
-  assert.equal(JSON.parse(result.stdout).error.code, "URL_NOT_CONFIGURED");
+  assert.equal(JSON.parse(result.stdout).error.code, "HOST_NOT_ALLOWED");
 });
 
 test("browser unavailable returns a structured error", async () => {
   const result = await runCli(["--prompt", "hello"], "", {
-    GEMINI_ENTERPRISE_URL: "https://example.invalid/",
+    GEMINI_ENTERPRISE_URL: "https://gemini.google.com/",
     GEMINI_BRIDGE_CDP_URL: "http://127.0.0.1:1"
   });
   assert.notEqual(result.code, 0);
@@ -88,4 +92,17 @@ test("authentication required is detected from login URL or page text", () => {
 test("timeout handling maps Playwright timeout errors to a stable code", () => {
   assert.equal(bridgeErrorCode({ name: "TimeoutError", message: "slow" }), "TIMEOUT");
   assert.equal(bridgeErrorCode({ code: "TIMEOUT", message: "slow" }), "TIMEOUT");
+});
+
+test("a copied skill installs and resolves playwright-core independently", async () => {
+  const destination = await mkdtemp(join(tmpdir(), "gemini-edu-bridge-copy-"));
+  try {
+    await copySkill(destination);
+    const packageJson = JSON.parse(await readFile(join(destination, "package.json"), "utf8"));
+    assert.equal(packageJson.dependencies["playwright-core"], "^1.55.0");
+    const imported = await import(`${pathToFileURL(join(destination, "scripts", "ask-gemini.mjs")).href}?verify=${Date.now()}`);
+    assert.equal(typeof imported.buildPrompt, "function");
+  } finally {
+    await rm(destination, { recursive: true, force: true });
+  }
 });

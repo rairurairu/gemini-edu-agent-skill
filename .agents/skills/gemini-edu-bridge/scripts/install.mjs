@@ -12,22 +12,40 @@ const destinations = {
   claude: join(homedir(), ".claude", "skills", "gemini-edu-bridge"),
   hermes: join(homedir(), ".hermes", "skills", "gemini-edu-bridge")
 };
-const child = spawn(process.platform === "win32" ? "npm.cmd" : "npm", ["install", "--no-package-lock", "--ignore-scripts"], { cwd: root, stdio: "inherit" });
-child.on("exit", (code) => {
-  if (code !== 0) process.exitCode = code ?? 1;
-  else {
-    console.log("Dependencies installed. Use `node scripts/launch-browser.mjs`, authenticate manually, then run `node scripts/doctor.mjs`.");
-    if (platform && destinations[platform]) copyToClaude(destinations[platform]).then(() => console.log(`Copied the complete skill to ${destinations[platform]}.`)).catch((error) => {
-      console.error(error.message);
-      process.exitCode = 1;
-    });
-    if (platform && !destinations[platform]) console.log("Copilot and Codex use the canonical .agents/skills copy; Hermes/Claude support --platform hermes or --platform claude.");
-  }
-});
+function runNpm(destination) {
+  return new Promise((resolve, reject) => {
+    const command = process.platform === "win32" ? process.env.ComSpec : "npm";
+    const args = process.platform === "win32"
+      ? ["/d", "/s", "/c", "npm install --no-package-lock --ignore-scripts"]
+      : ["install", "--no-package-lock", "--ignore-scripts"];
+    const child = spawn(command, args, { cwd: destination, stdio: "inherit" });
+    child.on("error", reject);
+    child.on("exit", (code) => code === 0 ? resolve() : reject(new Error(`npm install failed in ${destination} with exit code ${code}.`)));
+  });
+}
 
-export async function copyToClaude(destination) {
+export async function copySkill(destination) {
   await mkdir(destination, { recursive: true });
   for (const entry of ["SKILL.md", "README.md", "package.json", "scripts", "references"]) {
     await cp(join(root, entry), join(destination, entry), { recursive: true, force: true });
   }
+  await runNpm(destination);
+}
+
+async function main() {
+  await runNpm(root);
+  console.log("Dependencies installed. Use `node scripts/launch-browser.mjs`, authenticate manually, then run `node scripts/doctor.mjs`.");
+  if (platform && destinations[platform]) {
+    await copySkill(destinations[platform]);
+    console.log(`Copied the complete skill and installed its dependencies at ${destinations[platform]}.`);
+  } else if (platform) {
+    console.log("Copilot and Codex use the canonical .agents/skills copy; Hermes/Claude support --platform hermes or --platform claude.");
+  }
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
 }

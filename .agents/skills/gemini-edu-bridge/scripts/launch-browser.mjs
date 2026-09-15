@@ -20,6 +20,6 @@ if (!executable) {
   process.exit(1);
 }
 mkdirSync(profile, { recursive: true });
-const child = spawn(executable, [`--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check"], { detached: true, stdio: "ignore" });
+const child = spawn(executable, [`--remote-debugging-port=${port}`, "--remote-debugging-address=127.0.0.1", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check"], { detached: true, stdio: "ignore" });
 child.unref();
 console.log(JSON.stringify({ ok: true, executable, profile, cdpUrl: `http://127.0.0.1:${port}`, message: "Authenticate manually in this dedicated browser, then configure GEMINI_ENTERPRISE_URL." }));

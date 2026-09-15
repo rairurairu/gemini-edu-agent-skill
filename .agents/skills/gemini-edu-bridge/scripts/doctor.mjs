@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { chromium } from "playwright-core";
 import process from "node:process";
+import { isAuthenticationRequired, validateEnterpriseUrl } from "./ask-gemini.mjs";
 
 const result = { ok: true, checks: {} };
 function check(name, ok, message) {
@@ -19,13 +20,12 @@ async function main() {
   } catch (error) {
     check("cdp", false, `CDP endpoint is unreachable: ${error.message}`);
   }
-  const enterprise = process.env.GEMINI_ENTERPRISE_URL;
   let url;
   try {
-    url = new URL(enterprise);
-    check("configuredUrl", ["http:", "https:"].includes(url.protocol), "GEMINI_ENTERPRISE_URL is valid.");
-  } catch {
-    check("configuredUrl", false, "Set GEMINI_ENTERPRISE_URL to a valid HTTP(S) URL.");
+    url = validateEnterpriseUrl();
+    check("configuredUrl", true, `Gemini URL ${url.origin} is allowed.`);
+  } catch (error) {
+    check("configuredUrl", false, error.message);
   }
   try {
     browser = await chromium.connectOverCDP(cdp);
@@ -36,8 +36,7 @@ async function main() {
     } else {
       await page.goto(url.href, { waitUntil: "domcontentloaded", timeout: 15000 });
       check("geminiPage", true, `Gemini page loaded at ${new URL(page.url()).origin}.`);
-      const authenticated = !/sign[- ]?in|login|accounts\.google/i.test(page.url()) &&
-        !/sign in|log in|authenticate/i.test((await page.locator("body").innerText().catch(() => "")).slice(0, 3000));
+      const authenticated = !isAuthenticationRequired(page.url(), await page.locator("body").innerText().catch(() => ""));
       check("authenticated", authenticated, authenticated ? "The page does not appear to require sign-in." : "Manual Gemini authentication is required.");
     }
   } catch (error) {

@@ -7,7 +7,10 @@ Portable Agent Skill for sending deliberately selected context to HKUST Gemini E
 ```powershell
 cd $HOME\.agents\skills\gemini-edu-bridge
 node scripts/install.mjs
-$env:GEMINI_ENTERPRISE_URL = "https://your-stable-gemini-enterprise-url/"
+# Defaults to https://gemini.google.com/. For an approved alternate host:
+$env:GEMINI_ENTERPRISE_URL = "https://gemini.google.com/"
+# Custom hosts must be explicitly allowed:
+# $env:GEMINI_BRIDGE_ALLOWED_HOSTS = "approved.example.edu"
 node scripts/launch-browser.mjs
 # Authenticate manually in the new browser window.
 node scripts/doctor.mjs

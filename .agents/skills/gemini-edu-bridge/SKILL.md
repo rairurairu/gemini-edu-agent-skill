@@ -38,7 +38,7 @@ Failures use `{"ok":false,"error":{"code":"...","message":"..."}}` and a non-zer
 
 - The bridge connects to the dedicated Chrome instance at `GEMINI_BRIDGE_CDP_URL` (default `http://127.0.0.1:9222`).
 - The user must authenticate manually. The bridge never handles passwords, SSO, MFA, CAPTCHA, cookies, or tokens.
-- Configure the stable workflow URL with `GEMINI_ENTERPRISE_URL`.
+- The default URL is `https://gemini.google.com/`; configure `GEMINI_ENTERPRISE_URL` only for an approved alternate URL and explicitly allow its hostname with `GEMINI_BRIDGE_ALLOWED_HOSTS`.
 - Keep prompts concise and redact secrets before invocation; the CLI rejects common credential material.
 - Start or diagnose the browser with `node scripts/launch-browser.mjs` and `node scripts/doctor.mjs`.
 
