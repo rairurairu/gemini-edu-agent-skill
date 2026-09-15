@@ -16,10 +16,12 @@ import {
   inspectHkustTermsPage,
   authenticationState,
   authenticateIfNeeded,
+  authTraceEvent,
   autoLoginEnabled,
   credentialProviderEnvironment,
   credentialProviderErrorCode,
   loadCredentials,
+  waitForAuthTransition,
   formatError,
   isAuthenticationRequired,
   isProviderSignInPage,
@@ -225,9 +227,8 @@ test("provider sign-in content is never accepted or configured", async () => {
 });
 
 function fakeAuthPage({ host = "login.microsoftonline.com", emailCount = 1, passwordCount = 0, bodyText = "Sign in to your account", stages = null } = {}) {
-  const state = { url: `https://${host}/common`, email: [], password: [], clicks: 0 };
-  let stage = 0;
-  const current = () => stages ? (stages[stage] || { emailCount: 0, passwordCount: 0 }) : { emailCount, passwordCount };
+  const state = { url: `https://${host}/common`, email: [], password: [], clicks: 0, stage: 0 };
+  const current = () => stages ? (stages[state.stage] || { emailCount: 0, passwordCount: 0 }) : { emailCount, passwordCount };
   const field = (count, values) => ({
     count: async () => count,
     nth: (index) => ({
@@ -246,7 +247,7 @@ function fakeAuthPage({ host = "login.microsoftonline.com", emailCount = 1, pass
         count: async () => 1,
         nth: () => ({ isVisible: async () => true, click: async () => {
           state.clicks += 1;
-          if (stages && stage < stages.length - 1) stage += 1;
+          if (stages && state.stage < stages.length - 1) state.stage += 1;
           else state.url = "https://vertexaisearch.cloud.google/home";
         } })
       };
@@ -340,6 +341,31 @@ test("authenticationState uses progression to select password after email submis
   const page = fakeAuthPage({ emailCount: 1, passwordCount: 1 });
   assert.equal((await authenticationState(page, { emailSubmitted: false, passwordSubmitted: false })).state, "EMAIL_REQUIRED");
   assert.equal((await authenticationState(page, { emailSubmitted: true, passwordSubmitted: false })).state, "PASSWORD_REQUIRED");
+});
+
+test("auth transition waits for email visibility to change before password", async () => {
+  const page = fakeAuthPage({ stages: [{ emailCount: 1, passwordCount: 1 }, { emailCount: 0, passwordCount: 1 }] });
+  const progress = { emailSubmitted: true, passwordSubmitted: false };
+  setTimeout(() => { page.state.stage = 1; }, 50);
+  const result = await waitForAuthTransition(page, { previousState: "EMAIL_REQUIRED", progress, timeoutMs: 1000 });
+  assert.equal(result.state, "PASSWORD_REQUIRED");
+});
+
+test("unchanged email state stalls instead of processing visible password", async () => {
+  const page = fakeAuthPage({ emailCount: 1, passwordCount: 1 });
+  const result = await waitForAuthTransition(page, {
+    previousState: "EMAIL_REQUIRED",
+    progress: { emailSubmitted: true, passwordSubmitted: false },
+    timeoutMs: 120
+  });
+  assert.equal(result.state, "STALLED");
+});
+
+test("auth trace is bounded and contains no credential values", () => {
+  const trace = [];
+  for (let i = 0; i < 30; i += 1) authTraceEvent(trace, i % 2 ? "EMAIL_FILLED" : "EMAIL_REQUIRED");
+  assert.equal(trace.length, 16);
+  assert.doesNotMatch(JSON.stringify(trace), /synthetic@example|synthetic-password/);
 });
 
 test("recognized password page fills only password", async () => {

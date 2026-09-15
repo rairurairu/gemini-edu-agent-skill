@@ -35,8 +35,11 @@ export function formatError(code, message) {
   return { ok: false, error: { code, message } };
 }
 
-function fail(code, message) {
-  process.stdout.write(JSON.stringify(formatError(code, message)) + "\n");
+function fail(code, message, details = {}) {
+  const result = formatError(code, message);
+  if (details.authStage) result.error.authStage = details.authStage;
+  if (details.authTrace) result.error.authTrace = details.authTrace;
+  process.stdout.write(JSON.stringify(result) + "\n");
   process.exitCode = 1;
 }
 
@@ -116,6 +119,46 @@ export async function authenticationState(page, progress = { emailSubmitted: fal
     email,
     password
   };
+}
+
+function authValidationState(bodyText) {
+  return /(?:error|invalid|incorrect|can't|cannot|unable)[\s\S]{0,100}(?:email|account|password|sign-in)/i.test(bodyText.slice(0, 5000))
+    ? "REJECTED"
+    : null;
+}
+
+export function authTraceEvent(trace, event) {
+  if (trace.length < 16) trace.push(event);
+  return trace;
+}
+
+export async function waitForAuthTransition(page, { previousState, progress, timeoutMs = 15000, trace = [] }) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (isAllowedHost(page.url()) && new URL(page.url()).hostname.toLowerCase() !== HKUST_HOST) {
+      authTraceEvent(trace, "AUTHENTICATED_GEMINI");
+      return { state: "AUTHENTICATED" };
+    }
+    const bodyText = await page.locator("body").innerText().catch(() => "");
+    if (authValidationState(bodyText)) return { state: "REJECTED" };
+    const emailLocator = page.locator('input[type="email"][name="loginfmt"]');
+    const passwordLocator = page.locator('input[type="password"][name="passwd"]');
+    const emailVisible = await emailLocator.count() > 0 && await emailLocator.nth(0).isVisible().catch(() => false);
+    const passwordVisible = await passwordLocator.count() > 0 && await passwordLocator.nth(0).isVisible().catch(() => false);
+    if (previousState === "EMAIL_REQUIRED" && emailVisible) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      continue;
+    }
+    if (previousState === "PASSWORD_REQUIRED" && passwordVisible) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      continue;
+    }
+    const current = await authenticationState(page, progress);
+    if (current.state !== previousState) return { state: current.state, auth: current };
+    if (current.state === "INTERACTION_REQUIRED" && authInteractionRequired(bodyText)) return { state: "INTERACTION_REQUIRED" };
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return { state: "STALLED" };
 }
 
 export function credentialProviderEnvironment(environment = process.env) {
@@ -212,31 +255,47 @@ export async function authenticateIfNeeded(page, credentialProvider = loadCreden
   if (!autoLoginEnabled()) throw Object.assign(new Error("Manual HKUST authentication is required."), { code: "AUTH_INTERACTION_REQUIRED" });
   const credentials = await credentialProvider();
   const progress = { emailSubmitted: false, passwordSubmitted: false };
+  const authTrace = [];
   try {
     for (let step = 0; step < 8; step += 1) {
       const state = await authenticationState(page, progress);
+      authTraceEvent(authTrace, state.state);
       if (state.state === "UNKNOWN_HOST" || state.state === "INTERACTION_REQUIRED") {
-        throw Object.assign(new Error("Manual authentication is required for this sign-in state."), { code: "AUTH_INTERACTION_REQUIRED" });
+        throw Object.assign(new Error("Manual authentication is required for this sign-in state."), { code: "AUTH_INTERACTION_REQUIRED", authStage: state.state, authTrace });
       }
       if (state.state === "EMAIL_REQUIRED") {
         await state.email.fill(credentials.email);
-        progress.emailSubmitted = true;
+        authTraceEvent(authTrace, "EMAIL_FILLED");
       } else if (state.state === "PASSWORD_REQUIRED") {
         await state.password.fill(credentials.password);
-        progress.passwordSubmitted = true;
+        authTraceEvent(authTrace, "PASSWORD_FILLED");
       }
       const submit = await visibleUnique(page, '#idSIButton9, input[type="submit"][name="login"], button[type="submit"]');
-      if (!submit) throw Object.assign(new Error("Manual authentication is required; no unambiguous sign-in control was found."), { code: "AUTH_INTERACTION_REQUIRED" });
+      if (!submit) throw Object.assign(new Error("Manual authentication is required; no unambiguous sign-in control was found."), { code: "AUTH_INTERACTION_REQUIRED", authTrace });
       await submit.click();
-      if (state.state === "EMAIL_REQUIRED") progress.emailSubmitted = true;
-      if (state.state === "PASSWORD_REQUIRED") progress.passwordSubmitted = true;
-      await page.waitForLoadState("domcontentloaded", { timeout: 15000 }).catch(() => {});
-      if (isAllowedHost(page.url()) && new URL(page.url()).hostname.toLowerCase() !== HKUST_HOST) return true;
-      if (typeof page.waitForFunction === "function") {
-        await page.waitForFunction(() => document.readyState === "interactive" || document.readyState === "complete", undefined, { timeout: 5000 }).catch(() => {});
+      if (state.state === "EMAIL_REQUIRED") {
+        progress.emailSubmitted = true;
+        authTraceEvent(authTrace, "EMAIL_SUBMIT_CLICKED");
+      }
+      if (state.state === "PASSWORD_REQUIRED") {
+        progress.passwordSubmitted = true;
+        authTraceEvent(authTrace, "PASSWORD_SUBMIT_CLICKED");
+      }
+      const stage = state.state === "EMAIL_REQUIRED" ? "EMAIL" : "PASSWORD";
+      authTraceEvent(authTrace, `${stage}_TRANSITION_WAIT`);
+      const transition = await waitForAuthTransition(page, { previousState: state.state, progress, trace: authTrace });
+      if (transition.state === "AUTHENTICATED") return true;
+      if (transition.state === "REJECTED") {
+        throw Object.assign(new Error(`Microsoft ${stage.toLowerCase()} step was rejected.`), { code: `AUTH_${stage}_STEP_REJECTED`, authStage: `${stage}_TRANSITION_WAIT`, authTrace });
+      }
+      if (transition.state === "STALLED") {
+        throw Object.assign(new Error(`Microsoft ${stage.toLowerCase()} step did not transition after submission.`), { code: `AUTH_${stage}_STEP_STALLED`, authStage: `${stage}_TRANSITION_WAIT`, authTrace });
+      }
+      if (transition.state === "INTERACTION_REQUIRED") {
+        throw Object.assign(new Error("Manual authentication is required for this sign-in state."), { code: "AUTH_INTERACTION_REQUIRED", authStage: `${stage}_TRANSITION_WAIT`, authTrace });
       }
     }
-    throw Object.assign(new Error("Authentication did not reach Gemini Enterprise."), { code: "AUTH_INTERACTION_REQUIRED" });
+    throw Object.assign(new Error("Authentication did not reach Gemini Enterprise."), { code: "AUTH_INTERACTION_REQUIRED", authStage: "AUTH_LOOP_LIMIT", authTrace });
   } finally {
     credentials.password = "";
     credentials.email = "";
@@ -560,7 +619,7 @@ async function main() {
     const response = await run(prompt);
     process.stdout.write(JSON.stringify(formatResult(response, Date.now() - started)) + "\n");
   } catch (error) {
-    fail(bridgeErrorCode(error), error.message || String(error));
+    fail(bridgeErrorCode(error), error.message || String(error), error);
   }
 }
 
