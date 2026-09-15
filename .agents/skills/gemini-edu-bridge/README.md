@@ -17,6 +17,9 @@ node scripts/launch-browser.mjs
 # Optional Windows-only unattended bootstrap:
 # powershell -ExecutionPolicy Bypass -File scripts/configure-credentials.ps1
 # $env:GEMINI_BRIDGE_AUTO_LOGIN = "true"
+# Duo MFA is never automated. To leave the browser open while a user
+# completes MFA manually, set a bounded wait in milliseconds:
+# $env:GEMINI_BRIDGE_MANUAL_MFA_WAIT_MS = "120000"
 node scripts/doctor.mjs
 Get-Content request.txt | node scripts/ask-gemini.mjs --stdin --mode handoff
 ```

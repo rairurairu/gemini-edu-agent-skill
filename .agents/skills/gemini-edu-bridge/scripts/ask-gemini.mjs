@@ -92,6 +92,19 @@ export function isRecognizedAuthHost(value) {
   }
 }
 
+export function isDuoAuthHost(value) {
+  try {
+    const hostname = new URL(value).hostname.toLowerCase();
+    return hostname === "duosecurity.com" || hostname.endsWith(".duosecurity.com");
+  } catch {
+    return false;
+  }
+}
+
+export function isAuthenticationFlowHost(value) {
+  return isRecognizedAuthHost(value) || isDuoAuthHost(value);
+}
+
 function authInteractionRequired(bodyText) {
   return /mfa|multi-factor|authenticator|verification code|security challenge|captcha|recaptcha|password reset|recovery code|security question|oauth consent/i.test(bodyText.slice(0, 10000));
 }
@@ -128,6 +141,30 @@ export function authTraceEvent(trace, event) {
   return trace;
 }
 
+export function manualMfaWaitMs(value = process.env.GEMINI_BRIDGE_MANUAL_MFA_WAIT_MS) {
+  const parsed = Number.parseInt(String(value ?? "0"), 10);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.min(parsed, 300000) : 0;
+}
+
+export function duoMfaRequired(bodyText = "") {
+  return /multi[- ]factor|two[- ]factor|authentication required|approve|push notification|verification code|passcode|mfa/i.test(bodyText.slice(0, 10000));
+}
+
+export async function waitForManualDuoMfa(page, { trace = [], timeoutMs = manualMfaWaitMs() } = {}) {
+  authTraceEvent(trace, "DUO_MFA_REQUIRED");
+  if (!timeoutMs) return { state: "INTERACTION_REQUIRED" };
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!isDuoAuthHost(page.url())) {
+      authTraceEvent(trace, "DUO_MFA_COMPLETED");
+      return { state: "COMPLETED" };
+    }
+    await page.locator("body").innerText().catch(() => "");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return { state: "TIMEOUT" };
+}
+
 export async function waitForAuthReady(page, { progress, trace = [], timeoutMs = 15000 } = {}) {
   const deadline = Date.now() + timeoutMs;
   authTraceEvent(trace, "AUTH_PAGE_INITIALIZING");
@@ -148,6 +185,9 @@ export async function waitForAuthTransition(page, { previousState, progress, tim
     if (isAllowedHost(page.url()) && new URL(page.url()).hostname.toLowerCase() !== HKUST_HOST) {
       authTraceEvent(trace, "AUTHENTICATED_GEMINI");
       return { state: "AUTHENTICATED" };
+    }
+    if (isDuoAuthHost(page.url())) {
+      return { state: "DUO_MFA_REQUIRED" };
     }
     const bodyText = await page.locator("body").innerText().catch(() => "");
     if (authValidationState(bodyText)) return { state: "REJECTED" };
@@ -302,6 +342,11 @@ export async function authenticateIfNeeded(page, credentialProvider = loadCreden
       authTraceEvent(authTrace, `${stage}_TRANSITION_WAIT`);
       const transition = await waitForAuthTransition(page, { previousState: state.state, progress, trace: authTrace });
       if (transition.state === "AUTHENTICATED") return true;
+      if (transition.state === "DUO_MFA_REQUIRED") {
+        const mfa = await waitForManualDuoMfa(page, { trace: authTrace });
+        if (mfa.state === "COMPLETED") continue;
+        throw Object.assign(new Error("Manual Duo MFA is required to continue authentication."), { code: "AUTH_INTERACTION_REQUIRED", authStage: "DUO_MFA_REQUIRED", authTrace });
+      }
       if (transition.state === "REJECTED") {
         throw Object.assign(new Error(`Microsoft ${stage.toLowerCase()} step was rejected.`), { code: `AUTH_${stage}_STEP_REJECTED`, authStage: `${stage}_TRANSITION_WAIT`, authTrace });
       }

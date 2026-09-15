@@ -18,11 +18,15 @@ import {
   authenticateIfNeeded,
   authTraceEvent,
   autoLoginEnabled,
+  duoMfaRequired,
+  isDuoAuthHost,
+  manualMfaWaitMs,
   credentialProviderEnvironment,
   credentialProviderErrorCode,
   loadCredentials,
   waitForAuthTransition,
   waitForAuthReady,
+  waitForManualDuoMfa,
   formatError,
   isAuthenticationRequired,
   isProviderSignInPage,
@@ -373,6 +377,47 @@ test("Microsoft challenge overrides initializing state immediately", async () =>
   const page = fakeAuthPage({ emailCount: 0, passwordCount: 0, bodyText: "MFA verification required" });
   const ready = await waitForAuthReady(page, { progress: { emailSubmitted: false, passwordSubmitted: false }, timeoutMs: 1000 });
   assert.equal(ready.state, "INTERACTION_REQUIRED");
+});
+
+test("Duo authentication hosts are restricted to duosecurity.com subdomains", () => {
+  assert.equal(isDuoAuthHost("https://api-123.duosecurity.com/frame"), true);
+  assert.equal(isDuoAuthHost("https://duosecurity.com/"), true);
+  assert.equal(isDuoAuthHost("https://duosecurity.com.evil.example/"), false);
+  assert.equal(isDuoAuthHost("https://example.com/"), false);
+});
+
+test("Duo MFA classification is read-only and wait zero fails closed", async () => {
+  assert.equal(duoMfaRequired("Approve the push notification to continue"), true);
+  const page = fakeAuthPage({ host: "api-123.duosecurity.com", bodyText: "Approve the push notification to continue" });
+  const trace = [];
+  const result = await waitForManualDuoMfa(page, { trace, timeoutMs: 0 });
+  assert.equal(result.state, "INTERACTION_REQUIRED");
+  assert.deepEqual(trace, ["DUO_MFA_REQUIRED"]);
+  assert.equal(page.state.clicks, 0);
+});
+
+test("Duo manual MFA wait is bounded and resumes after host transition", async () => {
+  const page = fakeAuthPage({ host: "api-123.duosecurity.com", bodyText: "Approve the push notification to continue" });
+  const trace = [];
+  setTimeout(() => { page.state.url = "https://login.microsoftonline.com/common"; }, 50);
+  const result = await waitForManualDuoMfa(page, { trace, timeoutMs: 1000 });
+  assert.equal(result.state, "COMPLETED");
+  assert.deepEqual(trace, ["DUO_MFA_REQUIRED", "DUO_MFA_COMPLETED"]);
+  assert.equal(page.state.clicks, 0);
+});
+
+test("Duo manual MFA wait times out without interaction", async () => {
+  const page = fakeAuthPage({ host: "api-123.duosecurity.com", bodyText: "Approve the push notification to continue" });
+  const started = Date.now();
+  const result = await waitForManualDuoMfa(page, { trace: [], timeoutMs: 120 });
+  assert.equal(result.state, "TIMEOUT");
+  assert.ok(Date.now() - started < 1000);
+});
+
+test("manual MFA wait configuration is bounded and defaults to zero", () => {
+  assert.equal(manualMfaWaitMs(undefined), 0);
+  assert.equal(manualMfaWaitMs("1000"), 1000);
+  assert.equal(manualMfaWaitMs("999999999"), 300000);
 });
 
 test("auth transition waits for email visibility to change before password", async () => {
