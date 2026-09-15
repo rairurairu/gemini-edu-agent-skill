@@ -22,6 +22,7 @@ import {
   credentialProviderErrorCode,
   loadCredentials,
   waitForAuthTransition,
+  waitForAuthReady,
   formatError,
   isAuthenticationRequired,
   isProviderSignInPage,
@@ -341,6 +342,37 @@ test("authenticationState uses progression to select password after email submis
   const page = fakeAuthPage({ emailCount: 1, passwordCount: 1 });
   assert.equal((await authenticationState(page, { emailSubmitted: false, passwordSubmitted: false })).state, "EMAIL_REQUIRED");
   assert.equal((await authenticationState(page, { emailSubmitted: true, passwordSubmitted: false })).state, "PASSWORD_REQUIRED");
+});
+
+test("Microsoft auth with no fields is initializing, not interaction required", async () => {
+  const page = fakeAuthPage({ emailCount: 0, passwordCount: 0 });
+  assert.equal((await authenticationState(page)).state, "PENDING");
+  const trace = [];
+  const ready = await waitForAuthReady(page, { progress: { emailSubmitted: false, passwordSubmitted: false }, trace, timeoutMs: 20 });
+  assert.equal(ready.state, "NOT_READY");
+  assert.deepEqual(trace, ["AUTH_PAGE_INITIALIZING", "AUTH_STATE_NOT_READY"]);
+});
+
+test("initial Microsoft partial DOM can become email-ready", async () => {
+  const page = fakeAuthPage({ stages: [{ emailCount: 0, passwordCount: 0 }, { emailCount: 1, passwordCount: 1 }] });
+  setTimeout(() => { page.state.stage = 1; }, 50);
+  const trace = [];
+  const ready = await waitForAuthReady(page, { progress: { emailSubmitted: false, passwordSubmitted: false }, trace, timeoutMs: 1000 });
+  assert.equal(ready.state, "EMAIL_REQUIRED");
+  assert.equal(trace[0], "AUTH_PAGE_INITIALIZING");
+});
+
+test("initial Microsoft partial DOM can become password-ready", async () => {
+  const page = fakeAuthPage({ stages: [{ emailCount: 0, passwordCount: 0 }, { emailCount: 0, passwordCount: 1 }] });
+  setTimeout(() => { page.state.stage = 1; }, 50);
+  const ready = await waitForAuthReady(page, { progress: { emailSubmitted: true, passwordSubmitted: false }, timeoutMs: 1000 });
+  assert.equal(ready.state, "PASSWORD_REQUIRED");
+});
+
+test("Microsoft challenge overrides initializing state immediately", async () => {
+  const page = fakeAuthPage({ emailCount: 0, passwordCount: 0, bodyText: "MFA verification required" });
+  const ready = await waitForAuthReady(page, { progress: { emailSubmitted: false, passwordSubmitted: false }, timeoutMs: 1000 });
+  assert.equal(ready.state, "INTERACTION_REQUIRED");
 });
 
 test("auth transition waits for email visibility to change before password", async () => {

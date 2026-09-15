@@ -114,11 +114,7 @@ export async function authenticationState(page, progress = { emailSubmitted: fal
   const password = await visibleUnique(page, 'input[type="password"][name="passwd"]');
   if (email && !progress.emailSubmitted) return { state: "EMAIL_REQUIRED", email, password };
   if (password && !progress.passwordSubmitted) return { state: "PASSWORD_REQUIRED", email, password };
-  return {
-    state: "INTERACTION_REQUIRED",
-    email,
-    password
-  };
+  return { state: "PENDING", email, password };
 }
 
 function authValidationState(bodyText) {
@@ -128,8 +124,22 @@ function authValidationState(bodyText) {
 }
 
 export function authTraceEvent(trace, event) {
-  if (trace.length < 16) trace.push(event);
+  if (trace.at(-1) !== event && trace.length < 16) trace.push(event);
   return trace;
+}
+
+export async function waitForAuthReady(page, { progress, trace = [], timeoutMs = 15000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  authTraceEvent(trace, "AUTH_PAGE_INITIALIZING");
+  while (Date.now() < deadline) {
+    const state = await authenticationState(page, progress);
+    if (state.state === "EMAIL_REQUIRED" || state.state === "PASSWORD_REQUIRED") return state;
+    if (state.state === "INTERACTION_REQUIRED") return state;
+    authTraceEvent(trace, "AUTH_PAGE_INITIALIZING");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  authTraceEvent(trace, "AUTH_STATE_NOT_READY");
+  return { state: "NOT_READY" };
 }
 
 export async function waitForAuthTransition(page, { previousState, progress, timeoutMs = 15000, trace = [] }) {
@@ -257,10 +267,17 @@ export async function authenticateIfNeeded(page, credentialProvider = loadCreden
   const progress = { emailSubmitted: false, passwordSubmitted: false };
   const authTrace = [];
   try {
+    const initialState = await waitForAuthReady(page, { progress, trace: authTrace });
+    if (initialState.state === "INTERACTION_REQUIRED") {
+      throw Object.assign(new Error("Manual authentication is required for this sign-in state."), { code: "AUTH_INTERACTION_REQUIRED", authStage: "AUTH_PAGE_INITIALIZING", authTrace });
+    }
+    if (initialState.state === "NOT_READY") {
+      throw Object.assign(new Error("The Microsoft sign-in page did not reach a recognized ready state."), { code: "AUTH_STATE_NOT_READY", authStage: "AUTH_PAGE_INITIALIZING", authTrace });
+    }
     for (let step = 0; step < 8; step += 1) {
       const state = await authenticationState(page, progress);
       authTraceEvent(authTrace, state.state);
-      if (state.state === "UNKNOWN_HOST" || state.state === "INTERACTION_REQUIRED") {
+      if (state.state === "UNKNOWN_HOST" || state.state === "INTERACTION_REQUIRED" || state.state === "PENDING") {
         throw Object.assign(new Error("Manual authentication is required for this sign-in state."), { code: "AUTH_INTERACTION_REQUIRED", authStage: state.state, authTrace });
       }
       if (state.state === "EMAIL_REQUIRED") {
