@@ -1,0 +1,19 @@
+{
+  "name": "gemini-edu-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Portable Playwright bridge for manually authenticated HKUST Gemini Enterprise EDU.",
+  "type": "module",
+  "scripts": {
+    "install-browser": "node scripts/install.mjs",
+    "doctor": "node scripts/doctor.mjs",
+    "ask": "node scripts/ask-gemini.mjs",
+    "launch-browser": "node scripts/launch-browser.mjs"
+  },
+  "exports": {
+    ".": "./scripts/ask-gemini.mjs"
+  },
+  "dependencies": {
+    "playwright-core": "^1.55.0"
+  }
+}

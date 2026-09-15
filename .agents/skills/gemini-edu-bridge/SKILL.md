@@ -1,0 +1,45 @@
+---
+name: gemini-edu-bridge
+description: Delegate large-context analysis to a manually authenticated HKUST Gemini Enterprise EDU browser session through a deterministic local Node.js CLI.
+---
+
+# Gemini EDU Bridge
+
+Use this skill when a compact external analysis can reduce the coding agent's context cost. Invoke the bundled CLI once and consume its single JSON result; do not operate Playwright, inspect browser snapshots, or reason about navigation in the calling agent.
+
+## Good delegation candidates
+
+- Very large logs, specifications, or diffs
+- Documentation summarization and research synthesis
+- Preliminary architecture analysis
+- Test-matrix generation
+- Context compression before implementation
+
+Do not delegate trivial questions, direct repository edits, local tests, commands requiring local environment state, or work where sending context adds no value. Pass only the minimum relevant context. Never silently send an entire repository or recursively upload directories.
+
+## Invocation
+
+From this skill directory:
+
+```powershell
+Get-Content request.txt | node scripts/ask-gemini.mjs --stdin --mode handoff
+node scripts/ask-gemini.mjs --prompt "Analyze this error" --mode log
+```
+
+Supported modes are `general`, `handoff`, `log`, `research`, and `review`. The command writes only machine-readable JSON:
+
+```json
+{"ok":true,"response":"...","elapsedMs":12345}
+```
+
+Failures use `{"ok":false,"error":{"code":"...","message":"..."}}` and a non-zero exit status. Treat Gemini output as advisory: verify repository-specific facts locally before editing code.
+
+## Operational rules
+
+- The bridge connects to the dedicated Chrome instance at `GEMINI_BRIDGE_CDP_URL` (default `http://127.0.0.1:9222`).
+- The user must authenticate manually. The bridge never handles passwords, SSO, MFA, CAPTCHA, cookies, or tokens.
+- Configure the stable workflow URL with `GEMINI_ENTERPRISE_URL`.
+- Keep prompts concise and redact secrets before invocation; the CLI rejects common credential material.
+- Start or diagnose the browser with `node scripts/launch-browser.mjs` and `node scripts/doctor.mjs`.
+
+Read `references/platforms.md` for agent discovery/installation and `references/security.md` before integrating this bridge into automation.

@@ -1,0 +1,51 @@
+# Dependencies and package-manager state
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# Credentials, environment configuration, and authentication state
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa
+id_rsa.*
+credentials.json
+service-account*.json
+auth.json
+cookies*.json
+cookies*.sqlite
+*cookie*
+*token*
+*session*
+*storage-state*
+
+# Dedicated browser profiles and Playwright artifacts
+chrome-profile/
+playwright-profile/
+browser-profile/
+playwright-report/
+playwright-output/
+test-results/
+traces/
+*.trace
+*.zip
+screenshots/
+*.png
+*.jpg
+*.jpeg
+
+# Local debug and temporary artifacts
+.cache/
+.tmp/
+tmp/
+temp/
+debug.log
+*.log
+*.local
+verification/.runtime/
