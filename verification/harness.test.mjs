@@ -8,13 +8,17 @@ import { join } from "node:path";
 import {
   bridgeErrorCode,
   buildPrompt,
+  classifyPageInfo,
+  detectPageState,
+  formatError,
   formatResult,
   inspectInput,
   isAuthenticationRequired,
   isProviderSignInPage,
   navigationTarget,
   hostnameOnly,
-  selectResponseText
+  selectResponseText,
+  termsAcceptanceError
 } from "../.agents/skills/gemini-edu-bridge/scripts/ask-gemini.mjs";
 import { copySkill } from "../.agents/skills/gemini-edu-bridge/scripts/install.mjs";
 
@@ -108,6 +112,43 @@ test("provider sign-in is not treated as an authenticated Gemini page", () => {
 
 test("doctor host reporting strips runtime query parameters", () => {
   assert.equal(hostnameOnly("https://vertexaisearch.cloud.google/home/cid/stable?csesidx=runtime"), "vertexaisearch.cloud.google");
+});
+
+test("HKUST terms acceptance is a distinct exact error and does not click", async () => {
+  const acceptControl = {
+    count: async () => 1,
+    first() { return { isVisible: async () => true }; },
+    click: async () => { throw new Error("I Accept must not be clicked by the bridge"); }
+  };
+  const empty = { count: async () => 0, first() { return this; }, isVisible: async () => false };
+  const page = {
+    url: () => "https://gemini.ust.hk/",
+    locator(selector) {
+      if (selector === "body") return { innerText: async () => "HKUST Gemini Enterprise Terms and Conditions" };
+      return empty;
+    },
+    getByRole(role, options) {
+      if ((role === "button" || role === "link") && /^\s*I Accept\s*$/i.test(options.name)) return acceptControl;
+      return empty;
+    },
+    getByText() { return acceptControl; }
+  };
+  assert.equal(await detectPageState(page), "TERMS_ACCEPTANCE_REQUIRED");
+  assert.deepEqual(classifyPageInfo({
+    url: page.url(),
+    bodyText: "HKUST Gemini Enterprise Terms and Conditions",
+    hasAcceptControl: true
+  }), "TERMS_ACCEPTANCE_REQUIRED");
+  assert.deepEqual(formatError("TERMS_ACCEPTANCE_REQUIRED", "Open the dedicated browser and manually accept the HKUST Gemini Enterprise terms."), {
+    ok: false,
+    error: {
+      code: "TERMS_ACCEPTANCE_REQUIRED",
+      message: "Open the dedicated browser and manually accept the HKUST Gemini Enterprise terms."
+    }
+  });
+  const error = termsAcceptanceError();
+  assert.equal(error.code, "TERMS_ACCEPTANCE_REQUIRED");
+  assert.equal(error.message, "Open the dedicated browser and manually accept the HKUST Gemini Enterprise terms.");
 });
 
 test("browser unavailable returns a structured error", async () => {

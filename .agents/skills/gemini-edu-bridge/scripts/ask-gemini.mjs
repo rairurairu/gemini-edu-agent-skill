@@ -8,6 +8,7 @@ const MAX_INPUT_BYTES = 128 * 1024;
 const DEFAULT_CDP = "http://127.0.0.1:9222";
 const DEFAULT_ENTRY_URL = "https://gemini.ust.hk/";
 const DEFAULT_ALLOWED_HOSTS = ["gemini.ust.hk", "vertexaisearch.cloud.google"];
+const TERMS_ACCEPTANCE_MESSAGE = "Open the dedicated browser and manually accept the HKUST Gemini Enterprise terms.";
 const MODEL_RESPONSE_SELECTOR = "main [data-message-author-role='model'], main [data-testid='model-response'], main [data-testid='response-model']";
 const GENERATION_SELECTOR = "button:enabled, [role='button']:not([aria-disabled='true'])";
 const modeInstructions = {
@@ -106,6 +107,24 @@ export function isProviderSignInPage(url, bodyText = "") {
   return /provider\s+sign[- ]?in|workforce\s+identity|provider\s+id|identity\s+pool/i.test(`${url}\n${bodyText.slice(0, 5000)}`);
 }
 
+export function isTermsAcceptancePageInfo({ url, bodyText = "", hasAcceptControl = false }) {
+  return new URL(url).hostname.toLowerCase() === "gemini.ust.hk" &&
+    hasAcceptControl &&
+    /terms|conditions|agree|accept/i.test(bodyText.slice(0, 10000));
+}
+
+export function termsAcceptanceError() {
+  return Object.assign(new Error(TERMS_ACCEPTANCE_MESSAGE), { code: "TERMS_ACCEPTANCE_REQUIRED" });
+}
+
+export function classifyPageInfo({ url, bodyText = "", hasPrompt = false, hasAcceptControl = false }) {
+  if (isTermsAcceptancePageInfo({ url, bodyText, hasAcceptControl })) return "TERMS_ACCEPTANCE_REQUIRED";
+  if (isProviderSignInPage(url, bodyText)) return "PROVIDER_SIGN_IN";
+  if (isAuthenticationRequired(url, bodyText)) return "AUTH_REQUIRED";
+  if (isUsableApplicationPageInfo({ url, bodyText, hasPrompt })) return "AUTHENTICATED_GEMINI_UI";
+  return "UNKNOWN";
+}
+
 export function isUsableApplicationPageInfo({ url, bodyText = "", hasPrompt = false }) {
   if (!isAllowedHost(url) || isAuthenticationRequired(url, bodyText) || isProviderSignInPage(url, bodyText)) return false;
   return hasPrompt;
@@ -158,6 +177,22 @@ async function getPromptField(page) {
 
 export async function hasPromptField(page) {
   return Boolean(await getPromptField(page));
+}
+
+async function hasTermsAcceptanceControl(page) {
+  return Boolean(await firstVisible(page, [
+    () => page.getByRole("button", { name: /^\s*I Accept\s*$/i }),
+    () => page.getByRole("link", { name: /^\s*I Accept\s*$/i }),
+    () => page.getByText(/^\s*I Accept\s*$/i)
+  ]));
+}
+
+export async function detectPageState(page) {
+  const url = page.url();
+  const bodyText = await page.locator("body").innerText().catch(() => "");
+  const hasPrompt = await hasPromptField(page);
+  const hasAcceptControl = await hasTermsAcceptanceControl(page);
+  return classifyPageInfo({ url, bodyText, hasPrompt, hasAcceptControl });
 }
 
 export async function findUsableGeminiPage(context) {
@@ -285,8 +320,10 @@ async function run(prompt) {
       }
       if (!isAllowedHost(page.url())) throw Object.assign(new Error(`Gemini redirected to an unallowed host: ${hostnameOnly(page.url())}.`), { code: "HOST_NOT_ALLOWED" });
     }
-    const pageBody = await page.locator("body").innerText().catch(() => "");
-    if (isAuthenticationRequired(page.url(), pageBody) || isProviderSignInPage(page.url(), pageBody)) throw Object.assign(new Error("The dedicated browser requires manual HKUST authentication."), { code: "AUTH_REQUIRED" });
+    const pageState = await detectPageState(page);
+    if (pageState === "TERMS_ACCEPTANCE_REQUIRED") throw termsAcceptanceError();
+    if (pageState === "PROVIDER_SIGN_IN") throw Object.assign(new Error("The dedicated browser is on a Workforce Identity provider sign-in page; complete the HKUST flow manually."), { code: "PROVIDER_SIGN_IN" });
+    if (pageState === "AUTH_REQUIRED") throw Object.assign(new Error("The dedicated browser requires manual HKUST authentication."), { code: "AUTH_REQUIRED" });
     const field = await page.waitForFunction(() => Boolean(document.querySelector("textarea, [contenteditable='true'], input[type='text']")), { timeout: 15000 })
       .then(() => getPromptField(page));
     if (!field) throw Object.assign(new Error("Gemini prompt field was not found."), { code: "PROMPT_FIELD_NOT_FOUND" });
