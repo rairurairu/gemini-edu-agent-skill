@@ -10,6 +10,7 @@ const DEFAULT_ENTRY_URL = "https://gemini.ust.hk/";
 const DEFAULT_ALLOWED_HOSTS = ["gemini.ust.hk", "vertexaisearch.cloud.google"];
 const HKUST_HOST = "gemini.ust.hk";
 const HKUST_TERMS_MARKERS = /HKUST[\s\S]{0,160}Gemini Enterprise|Gemini Enterprise[\s\S]{0,160}HKUST/i;
+const HKUST_ACCEPT_NAME = /^(?:I Accept|\[I Accept\])$/i;
 const MODEL_RESPONSE_SELECTOR = "main [data-message-author-role='model'], main [data-testid='model-response'], main [data-testid='response-model']";
 const GENERATION_SELECTOR = "button:enabled, [role='button']:not([aria-disabled='true'])";
 const modeInstructions = {
@@ -128,8 +129,8 @@ export function termsPageError(code = "HKUST_TERMS_PAGE_AMBIGUOUS") {
 
 async function visibleExactAcceptControls(page) {
   const candidates = [
-    page.getByRole("link", { name: /^I Accept$/i }),
-    page.getByRole("button", { name: /^I Accept$/i })
+    page.getByRole("link", { name: HKUST_ACCEPT_NAME }),
+    page.getByRole("button", { name: HKUST_ACCEPT_NAME })
   ];
   const visible = [];
   for (const locator of candidates) {

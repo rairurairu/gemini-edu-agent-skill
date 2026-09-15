@@ -12,6 +12,7 @@ import {
   autoAcceptTermsEnabled,
   formatResult,
   inspectInput,
+  inspectHkustTermsPage,
   isAuthenticationRequired,
   isProviderSignInPage,
   navigationTarget,
@@ -39,19 +40,23 @@ function runCli(args, input = "", env = {}) {
   });
 }
 
-function fakeTermsPage({ url = "https://gemini.ust.hk/", bodyText = "HKUST Gemini Enterprise Terms and Conditions", links = 1, buttons = 0 } = {}) {
+function fakeTermsPage({ url = "https://gemini.ust.hk/", bodyText = "HKUST Gemini Enterprise Terms and Conditions", linkName = "[I Accept]", buttonName = null, links = 1, buttons = 0 } = {}) {
   const state = { url, clicks: 0 };
-  const control = (count) => ({
+  const control = (count, name) => ({
     count: async () => count,
     nth() {
-      return { isVisible: async () => true, click: async () => { state.clicks += 1; state.url = "https://vertexaisearch.cloud.google/home/cid/stable?csesidx=runtime"; } };
+      return { isVisible: async () => true, click: async () => { state.clicks += 1; state.url = "https://vertexaisearch.cloud.google/home/cid/stable?csesidx=runtime"; }, name };
     }
   });
   return {
     state,
     url: () => state.url,
     locator: (selector) => selector === "body" ? { innerText: async () => bodyText } : { count: async () => 0 },
-    getByRole: (role) => role === "link" ? control(links) : control(buttons)
+    getByRole: (role, options) => role === "link" && options.name.test(linkName)
+      ? control(links, linkName)
+      : role === "button" && buttonName && options.name.test(buttonName)
+        ? control(buttons, buttonName)
+        : control(0, null)
   };
 }
 
@@ -130,10 +135,19 @@ test("doctor host reporting strips runtime query parameters", () => {
 });
 
 test("exact HKUST terms page performs one automatic click and continues to runtime application", async () => {
-  const page = fakeTermsPage({ links: 1 });
+  const page = fakeTermsPage({ linkName: "I Accept", links: 1 });
   assert.equal(await acceptHkustTermsIfNeeded(page), true);
   assert.equal(page.state.clicks, 1);
   assert.equal(hostnameOnly(page.state.url), "vertexaisearch.cloud.google");
+});
+
+test("exact bracketed HKUST terms link is accepted once", async () => {
+  const page = fakeTermsPage({ linkName: "[I Accept]", links: 1 });
+  const inspection = await inspectHkustTermsPage(page);
+  assert.equal(inspection.detected, true);
+  assert.equal(inspection.control.name, "[I Accept]");
+  assert.equal(await acceptHkustTermsIfNeeded(page), true);
+  assert.equal(page.state.clicks, 1);
 });
 
 test("existing authenticated application page skips terms acceptance", async () => {
@@ -148,25 +162,41 @@ test("wrong hostname never triggers terms acceptance", async () => {
   assert.equal(page.state.clicks, 0);
 });
 
-test("generic Accept labels do not trigger terms acceptance", async () => {
+test("generic and partial accept labels do not trigger terms acceptance", async () => {
+  for (const linkName of ["Accept", "Accept all", "I Accept something", "[I Accept something]"]) {
+    const page = fakeTermsPage({ linkName, links: 1 });
+    await assert.rejects(() => acceptHkustTermsIfNeeded(page), { code: "HKUST_TERMS_PAGE_AMBIGUOUS" });
+    assert.equal(page.state.clicks, 0);
+  }
+});
+
+test("outer terms text plus one actionable link counts as one eligible control", async () => {
+  const page = fakeTermsPage({ linkName: "[I Accept]", links: 1 });
+  const inspection = await inspectHkustTermsPage(page);
+  assert.equal(inspection.detected, true);
+  assert.equal(await acceptHkustTermsIfNeeded(page), true);
+  assert.equal(page.state.clicks, 1);
+});
+
+test("missing actionable accept control fails closed", async () => {
   const page = fakeTermsPage({ links: 0, buttons: 0 });
   await assert.rejects(() => acceptHkustTermsIfNeeded(page), { code: "HKUST_TERMS_PAGE_AMBIGUOUS" });
 });
 
 test("multiple exact I Accept controls fail closed", async () => {
-  const page = fakeTermsPage({ links: 2 });
+  const page = fakeTermsPage({ linkName: "[I Accept]", links: 2 });
   await assert.rejects(() => acceptHkustTermsIfNeeded(page), { code: "HKUST_TERMS_PAGE_AMBIGUOUS" });
   assert.equal(page.state.clicks, 0);
 });
 
 test("missing HKUST terms markers fails closed", async () => {
-  const page = fakeTermsPage({ bodyText: "Welcome to an unrelated page", links: 1 });
+  const page = fakeTermsPage({ bodyText: "Welcome to an unrelated page", linkName: "[I Accept]", links: 1 });
   await assert.rejects(() => acceptHkustTermsIfNeeded(page), { code: "HKUST_TERMS_PAGE_AMBIGUOUS" });
   assert.equal(page.state.clicks, 0);
 });
 
 test("automatic acceptance can be disabled", async () => {
-  const page = fakeTermsPage({ links: 1 });
+  const page = fakeTermsPage({ linkName: "[I Accept]", links: 1 });
   const previous = process.env.GEMINI_BRIDGE_AUTO_ACCEPT_TERMS;
   process.env.GEMINI_BRIDGE_AUTO_ACCEPT_TERMS = "false";
   try {
@@ -180,13 +210,17 @@ test("automatic acceptance can be disabled", async () => {
 });
 
 test("provider sign-in content is never accepted or configured", async () => {
-  const page = fakeTermsPage({ bodyText: "Provider Sign in Workforce Identity Pool", links: 1 });
+  const page = fakeTermsPage({ bodyText: "Provider Sign in Workforce Identity Pool", linkName: "[I Accept]", links: 1 });
   assert.equal(await acceptHkustTermsIfNeeded(page), false);
   assert.equal(page.state.clicks, 0);
   assert.equal(isProviderSignInPage(page.state.url, "Provider Sign in Workforce Identity Pool"), true);
 });
 
 test("doctor serializes HKUST terms status as one JSON document without clicking", () => {
+  const page = fakeTermsPage({ linkName: "[I Accept]", links: 1 });
+  return inspectHkustTermsPage(page).then((inspection) => {
+    assert.equal(inspection.detected, true);
+    assert.equal(page.state.clicks, 0);
   const output = serializeDoctorResult({
     ok: false,
     checks: {
@@ -197,6 +231,7 @@ test("doctor serializes HKUST terms status as one JSON document without clicking
   const documents = output.trim().split(/\r?\n/);
   assert.equal(documents[0], "{");
   assert.equal(JSON.parse(output).checks.state.message, "HKUST_TERMS_AUTO_ACCEPT_ENABLED");
+  });
 });
 
 test("doctor serializes manual terms, provider, authenticated, and empty-page states", () => {
