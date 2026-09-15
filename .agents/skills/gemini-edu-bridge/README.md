@@ -10,6 +10,8 @@ node scripts/install.mjs
 # HKUST bootstrap entry; Gemini may redirect to the application host.
 $env:GEMINI_BRIDGE_ENTRY_URL = "https://gemini.ust.hk/"
 $env:GEMINI_BRIDGE_ALLOWED_HOSTS = "gemini.ust.hk,vertexaisearch.cloud.google"
+# Automatic HKUST terms acceptance is enabled by default; disable if needed:
+# $env:GEMINI_BRIDGE_AUTO_ACCEPT_TERMS = "false"
 node scripts/launch-browser.mjs
 # Authenticate manually in the new browser window.
 node scripts/doctor.mjs

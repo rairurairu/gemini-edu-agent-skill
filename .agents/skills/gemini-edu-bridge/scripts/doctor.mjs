@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { chromium } from "playwright-core";
 import process from "node:process";
-import { detectPageState, findUsableGeminiPage, hasPromptField, hostnameOnly, validateEntryUrl } from "./ask-gemini.mjs";
+import { autoAcceptTermsEnabled, findUsableGeminiPage, hasPromptField, hostnameOnly, inspectHkustTermsPage, isAuthenticationRequired, isProviderSignInPage, validateEntryUrl } from "./ask-gemini.mjs";
 
 const result = { ok: true, checks: {} };
 function check(name, ok, message) {
@@ -35,21 +35,52 @@ async function main() {
     if (existingPage) {
       check("geminiPage", true, `Authenticated Gemini application page found at ${hostnameOnly(existingPage.url())}.`);
       check("prompt", await hasPromptField(existingPage), "Gemini prompt field is available.");
-      check("state", true, "AUTHENTICATED_GEMINI_UI");
       check("authenticated", true, "An existing Gemini application page appears authenticated.");
     } else if (!context || !entryUrl) {
       check("geminiPage", false, "Gemini page cannot be checked until a browser context and entry URL are available.");
-      check("state", false, "No Gemini page state is available.");
       check("authenticated", false, "Manual authentication is required at the configured HKUST entry point.");
     } else {
-      const page = context.pages()[0] || await context.newPage();
+      let page = context.pages().find((candidate) => hostnameOnly(candidate.url()) === "gemini.ust.hk");
+      if (!page) page = context.pages()[0] || await context.newPage();
+      const currentBody = await page.locator("body").innerText().catch(() => "");
+      if (isProviderSignInPage(page.url(), currentBody)) {
+        check("geminiPage", false, `Provider/workforce sign-in detected at ${hostnameOnly(page.url())}.`);
+        check("authenticated", false, "Manual HKUST authentication is required; doctor did not interact with the provider page.");
+        return;
+      }
+      if (isAuthenticationRequired(page.url(), currentBody)) {
+        check("geminiPage", false, `Authentication required at ${hostnameOnly(page.url())}.`);
+        check("authenticated", false, "Manual HKUST authentication is required.");
+        return;
+      }
+      const existingTerms = await inspectHkustTermsPage(page);
+      if (existingTerms.detected) {
+        check("geminiPage", false, autoAcceptTermsEnabled() ? "HKUST terms page detected, auto-accept enabled." : "HKUST terms page detected, manual acceptance required.");
+        check("authenticated", false, autoAcceptTermsEnabled() ? "HKUST terms will be accepted only by the ask/bootstrap flow." : "Manual acceptance is required.");
+        return;
+      }
+      if (existingTerms.ambiguous) {
+        check("geminiPage", false, "HKUST terms page is ambiguous; no control was clicked.");
+        check("authenticated", false, "Manual inspection is required.");
+        return;
+      }
       await page.goto(entryUrl.href, { waitUntil: "domcontentloaded", timeout: 15000 });
+      const bodyText = await page.locator("body").innerText().catch(() => "");
       check("geminiPage", true, `Entry page reached ${hostnameOnly(page.url())}.`);
-      const state = await detectPageState(page);
-      const authenticated = state === "AUTHENTICATED_GEMINI_UI";
-      check("state", authenticated, state);
-      check("prompt", authenticated && await hasPromptField(page), authenticated ? "Gemini prompt field is available." : `Prompt field unavailable while state is ${state}.`);
-      check("authenticated", authenticated, authenticated ? "The page appears authenticated." : `Manual action is required: ${state}.`);
+      const terms = await inspectHkustTermsPage(page);
+      if (terms.detected) {
+        check("geminiPage", false, autoAcceptTermsEnabled() ? "HKUST terms page detected, auto-accept enabled." : "HKUST terms page detected, manual acceptance required.");
+        check("authenticated", false, autoAcceptTermsEnabled() ? "HKUST terms will be accepted only by the ask/bootstrap flow." : "Manual acceptance is required.");
+        return;
+      }
+      if (isProviderSignInPage(page.url(), bodyText)) {
+        check("geminiPage", false, `Provider/workforce sign-in detected at ${hostnameOnly(page.url())}.`);
+        check("authenticated", false, "Manual HKUST authentication is required; doctor did not interact with the provider page.");
+        return;
+      }
+      const authenticated = !isAuthenticationRequired(page.url(), bodyText) && !isProviderSignInPage(page.url(), bodyText);
+      check("prompt", authenticated && await hasPromptField(page), authenticated ? "Gemini prompt field is available." : "Gemini prompt field is not available yet.");
+      check("authenticated", authenticated, authenticated ? "The page does not appear to require sign-in." : "Manual authentication is required at the configured HKUST entry point.");
     }
   } catch (error) {
     check("chrome", false, `Could not inspect Chrome through CDP: ${error.message}`);

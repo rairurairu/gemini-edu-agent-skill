@@ -8,17 +8,15 @@ import { join } from "node:path";
 import {
   bridgeErrorCode,
   buildPrompt,
-  classifyPageInfo,
-  detectPageState,
-  formatError,
+  acceptHkustTermsIfNeeded,
+  autoAcceptTermsEnabled,
   formatResult,
   inspectInput,
   isAuthenticationRequired,
   isProviderSignInPage,
   navigationTarget,
   hostnameOnly,
-  selectResponseText,
-  termsAcceptanceError
+  selectResponseText
 } from "../.agents/skills/gemini-edu-bridge/scripts/ask-gemini.mjs";
 import { copySkill } from "../.agents/skills/gemini-edu-bridge/scripts/install.mjs";
 
@@ -38,6 +36,22 @@ function runCli(args, input = "", env = {}) {
     child.stdin.on("error", () => {});
     child.stdin.end(input);
   });
+}
+
+function fakeTermsPage({ url = "https://gemini.ust.hk/", bodyText = "HKUST Gemini Enterprise Terms and Conditions", links = 1, buttons = 0 } = {}) {
+  const state = { url, clicks: 0 };
+  const control = (count) => ({
+    count: async () => count,
+    nth() {
+      return { isVisible: async () => true, click: async () => { state.clicks += 1; state.url = "https://vertexaisearch.cloud.google/home/cid/stable?csesidx=runtime"; } };
+    }
+  });
+  return {
+    state,
+    url: () => state.url,
+    locator: (selector) => selector === "body" ? { innerText: async () => bodyText } : { count: async () => 0 },
+    getByRole: (role) => role === "link" ? control(links) : control(buttons)
+  };
 }
 
 test("mode construction adds only the selected compact instruction", () => {
@@ -114,41 +128,61 @@ test("doctor host reporting strips runtime query parameters", () => {
   assert.equal(hostnameOnly("https://vertexaisearch.cloud.google/home/cid/stable?csesidx=runtime"), "vertexaisearch.cloud.google");
 });
 
-test("HKUST terms acceptance is a distinct exact error and does not click", async () => {
-  const acceptControl = {
-    count: async () => 1,
-    first() { return { isVisible: async () => true }; },
-    click: async () => { throw new Error("I Accept must not be clicked by the bridge"); }
-  };
-  const empty = { count: async () => 0, first() { return this; }, isVisible: async () => false };
-  const page = {
-    url: () => "https://gemini.ust.hk/",
-    locator(selector) {
-      if (selector === "body") return { innerText: async () => "HKUST Gemini Enterprise Terms and Conditions" };
-      return empty;
-    },
-    getByRole(role, options) {
-      if ((role === "button" || role === "link") && /^\s*I Accept\s*$/i.test(options.name)) return acceptControl;
-      return empty;
-    },
-    getByText() { return acceptControl; }
-  };
-  assert.equal(await detectPageState(page), "TERMS_ACCEPTANCE_REQUIRED");
-  assert.deepEqual(classifyPageInfo({
-    url: page.url(),
-    bodyText: "HKUST Gemini Enterprise Terms and Conditions",
-    hasAcceptControl: true
-  }), "TERMS_ACCEPTANCE_REQUIRED");
-  assert.deepEqual(formatError("TERMS_ACCEPTANCE_REQUIRED", "Open the dedicated browser and manually accept the HKUST Gemini Enterprise terms."), {
-    ok: false,
-    error: {
-      code: "TERMS_ACCEPTANCE_REQUIRED",
-      message: "Open the dedicated browser and manually accept the HKUST Gemini Enterprise terms."
-    }
-  });
-  const error = termsAcceptanceError();
-  assert.equal(error.code, "TERMS_ACCEPTANCE_REQUIRED");
-  assert.equal(error.message, "Open the dedicated browser and manually accept the HKUST Gemini Enterprise terms.");
+test("exact HKUST terms page performs one automatic click and continues to runtime application", async () => {
+  const page = fakeTermsPage({ links: 1 });
+  assert.equal(await acceptHkustTermsIfNeeded(page), true);
+  assert.equal(page.state.clicks, 1);
+  assert.equal(hostnameOnly(page.state.url), "vertexaisearch.cloud.google");
+});
+
+test("existing authenticated application page skips terms acceptance", async () => {
+  const page = fakeTermsPage({ url: "https://vertexaisearch.cloud.google/home/cid/stable?csesidx=runtime", bodyText: "Gemini prompt", links: 0 });
+  assert.equal(await acceptHkustTermsIfNeeded(page), false);
+  assert.equal(page.state.clicks, 0);
+});
+
+test("wrong hostname never triggers terms acceptance", async () => {
+  const page = fakeTermsPage({ url: "https://vertexaisearch.cloud.google/", links: 1 });
+  assert.equal(await acceptHkustTermsIfNeeded(page), false);
+  assert.equal(page.state.clicks, 0);
+});
+
+test("generic Accept labels do not trigger terms acceptance", async () => {
+  const page = fakeTermsPage({ links: 0, buttons: 0 });
+  await assert.rejects(() => acceptHkustTermsIfNeeded(page), { code: "HKUST_TERMS_PAGE_AMBIGUOUS" });
+});
+
+test("multiple exact I Accept controls fail closed", async () => {
+  const page = fakeTermsPage({ links: 2 });
+  await assert.rejects(() => acceptHkustTermsIfNeeded(page), { code: "HKUST_TERMS_PAGE_AMBIGUOUS" });
+  assert.equal(page.state.clicks, 0);
+});
+
+test("missing HKUST terms markers fails closed", async () => {
+  const page = fakeTermsPage({ bodyText: "Welcome to an unrelated page", links: 1 });
+  await assert.rejects(() => acceptHkustTermsIfNeeded(page), { code: "HKUST_TERMS_PAGE_AMBIGUOUS" });
+  assert.equal(page.state.clicks, 0);
+});
+
+test("automatic acceptance can be disabled", async () => {
+  const page = fakeTermsPage({ links: 1 });
+  const previous = process.env.GEMINI_BRIDGE_AUTO_ACCEPT_TERMS;
+  process.env.GEMINI_BRIDGE_AUTO_ACCEPT_TERMS = "false";
+  try {
+    assert.equal(autoAcceptTermsEnabled(), false);
+    await assert.rejects(() => acceptHkustTermsIfNeeded(page), { code: "TERMS_ACCEPTANCE_REQUIRED" });
+    assert.equal(page.state.clicks, 0);
+  } finally {
+    if (previous === undefined) delete process.env.GEMINI_BRIDGE_AUTO_ACCEPT_TERMS;
+    else process.env.GEMINI_BRIDGE_AUTO_ACCEPT_TERMS = previous;
+  }
+});
+
+test("provider sign-in content is never accepted or configured", async () => {
+  const page = fakeTermsPage({ bodyText: "Provider Sign in Workforce Identity Pool", links: 1 });
+  assert.equal(await acceptHkustTermsIfNeeded(page), false);
+  assert.equal(page.state.clicks, 0);
+  assert.equal(isProviderSignInPage(page.state.url, "Provider Sign in Workforce Identity Pool"), true);
 });
 
 test("browser unavailable returns a structured error", async () => {
