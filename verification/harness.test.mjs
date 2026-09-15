@@ -19,6 +19,7 @@ import {
   selectResponseText
 } from "../.agents/skills/gemini-edu-bridge/scripts/ask-gemini.mjs";
 import { copySkill } from "../.agents/skills/gemini-edu-bridge/scripts/install.mjs";
+import { serializeDoctorResult } from "../.agents/skills/gemini-edu-bridge/scripts/doctor.mjs";
 
 const script = fileURLToPath(new URL("../.agents/skills/gemini-edu-bridge/scripts/ask-gemini.mjs", import.meta.url));
 
@@ -183,6 +184,27 @@ test("provider sign-in content is never accepted or configured", async () => {
   assert.equal(await acceptHkustTermsIfNeeded(page), false);
   assert.equal(page.state.clicks, 0);
   assert.equal(isProviderSignInPage(page.state.url, "Provider Sign in Workforce Identity Pool"), true);
+});
+
+test("doctor serializes HKUST terms status as one JSON document without clicking", () => {
+  const output = serializeDoctorResult({
+    ok: false,
+    checks: {
+      state: { ok: false, message: "HKUST_TERMS_AUTO_ACCEPT_ENABLED" },
+      acceptance: { ok: true, message: "Doctor performed no acceptance action." }
+    }
+  });
+  const documents = output.trim().split(/\r?\n/);
+  assert.equal(documents[0], "{");
+  assert.equal(JSON.parse(output).checks.state.message, "HKUST_TERMS_AUTO_ACCEPT_ENABLED");
+});
+
+test("doctor serializes manual terms, provider, authenticated, and empty-page states", () => {
+  for (const state of ["TERMS_ACCEPTANCE_REQUIRED", "PROVIDER_SIGN_IN", "AUTHENTICATED_GEMINI_UI", "NO_USABLE_GEMINI_PAGE"]) {
+    const output = serializeDoctorResult({ ok: false, checks: { state: { ok: false, message: state } } });
+    assert.equal(JSON.parse(output).checks.state.message, state);
+    assert.notEqual(output.trim(), "");
+  }
 });
 
 test("browser unavailable returns a structured error", async () => {
