@@ -4,9 +4,17 @@ import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
+import { validateEntryUrl } from "./ask-gemini.mjs";
 
 const port = Number(process.env.GEMINI_BRIDGE_CDP_PORT || 9222);
 const profile = process.env.GEMINI_BRIDGE_PROFILE_DIR || join(homedir(), ".gemini-edu-bridge", "chrome-profile");
+let entryUrl;
+try {
+  entryUrl = validateEntryUrl();
+} catch (error) {
+  console.error(JSON.stringify({ ok: false, error: { code: error.code || "INVALID_URL", message: error.message } }));
+  process.exit(1);
+}
 const candidates = [
   process.env.CHROME_PATH,
   join(process.env.PROGRAMFILES || "", "Google", "Chrome", "Application", "chrome.exe"),
@@ -20,6 +28,6 @@ if (!executable) {
   process.exit(1);
 }
 mkdirSync(profile, { recursive: true });
-const child = spawn(executable, [`--remote-debugging-port=${port}`, "--remote-debugging-address=127.0.0.1", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check"], { detached: true, stdio: "ignore" });
+const child = spawn(executable, [`--remote-debugging-port=${port}`, "--remote-debugging-address=127.0.0.1", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", entryUrl.href], { detached: true, stdio: "ignore" });
 child.unref();
-console.log(JSON.stringify({ ok: true, executable, profile, cdpUrl: `http://127.0.0.1:${port}`, message: "Authenticate manually in this dedicated browser, then configure GEMINI_ENTERPRISE_URL." }));
+console.log(JSON.stringify({ ok: true, executable, profile, cdpUrl: `http://127.0.0.1:${port}`, entryHost: entryUrl.hostname, message: "Authenticate manually in the dedicated HKUST browser." }));

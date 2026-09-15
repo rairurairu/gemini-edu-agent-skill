@@ -11,6 +11,9 @@ import {
   formatResult,
   inspectInput,
   isAuthenticationRequired,
+  isProviderSignInPage,
+  navigationTarget,
+  hostnameOnly,
   selectResponseText
 } from "../.agents/skills/gemini-edu-bridge/scripts/ask-gemini.mjs";
 import { copySkill } from "../.agents/skills/gemini-edu-bridge/scripts/install.mjs";
@@ -68,15 +71,48 @@ test("response parsing selects the final non-empty response", () => {
   assert.throws(() => selectResponseText(["navigation"], "navigation"), { code: "RESPONSE_NOT_FOUND" });
 });
 
-test("unexpected host returns structured JSON", async () => {
-  const result = await runCli(["--prompt", "hello"], "", { GEMINI_ENTERPRISE_URL: "https://unexpected.example/" });
+test("unexpected entry host returns structured JSON", async () => {
+  const result = await runCli(["--prompt", "hello"], "", { GEMINI_BRIDGE_ENTRY_URL: "https://unexpected.example/" });
   assert.notEqual(result.code, 0);
   assert.equal(JSON.parse(result.stdout).error.code, "HOST_NOT_ALLOWED");
 });
 
+test("existing authenticated application pages are reused without navigation", async () => {
+  const pages = [
+    { url: "https://vertexaisearch.cloud.google/home/cid/stable?csesidx=runtime", bodyText: "Gemini prompt", hasPrompt: true }
+  ];
+  assert.deepEqual(navigationTarget(pages), { type: "reuse", index: 0 });
+});
+
+test("runtime csesidx URLs are accepted but never become navigation configuration", () => {
+  const runtimeUrl = "https://vertexaisearch.cloud.google/home/cid/stable?csesidx=runtime";
+  assert.deepEqual(navigationTarget([{ url: runtimeUrl, bodyText: "Gemini", hasPrompt: true }]), { type: "reuse", index: 0 });
+  assert.equal(navigationTarget([{ url: "https://example.invalid/", bodyText: "", hasPrompt: false }]).url, "https://gemini.ust.hk/");
+});
+
+test("missing application page selects the institutional entry URL", () => {
+  assert.deepEqual(navigationTarget([{ url: "about:blank", bodyText: "", hasPrompt: false }]), {
+    type: "entry",
+    url: "https://gemini.ust.hk/"
+  });
+});
+
+test("provider sign-in is not treated as an authenticated Gemini page", () => {
+  assert.equal(isProviderSignInPage("https://vertexaisearch.cloud.google/", "Provider Sign in Workforce Identity Pool"), true);
+  assert.deepEqual(navigationTarget([{
+    url: "https://vertexaisearch.cloud.google/",
+    bodyText: "Provider Sign in Workforce Identity Pool",
+    hasPrompt: false
+  }]), { type: "entry", url: "https://gemini.ust.hk/" });
+});
+
+test("doctor host reporting strips runtime query parameters", () => {
+  assert.equal(hostnameOnly("https://vertexaisearch.cloud.google/home/cid/stable?csesidx=runtime"), "vertexaisearch.cloud.google");
+});
+
 test("browser unavailable returns a structured error", async () => {
   const result = await runCli(["--prompt", "hello"], "", {
-    GEMINI_ENTERPRISE_URL: "https://gemini.google.com/",
+    GEMINI_BRIDGE_ENTRY_URL: "https://gemini.ust.hk/",
     GEMINI_BRIDGE_CDP_URL: "http://127.0.0.1:1"
   });
   assert.notEqual(result.code, 0);

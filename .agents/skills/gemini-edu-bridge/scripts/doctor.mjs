@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { chromium } from "playwright-core";
 import process from "node:process";
-import { isAuthenticationRequired, validateEnterpriseUrl } from "./ask-gemini.mjs";
+import { findUsableGeminiPage, hasPromptField, hostnameOnly, isAuthenticationRequired, isProviderSignInPage, validateEntryUrl } from "./ask-gemini.mjs";
 
 const result = { ok: true, checks: {} };
 function check(name, ok, message) {
@@ -20,24 +20,33 @@ async function main() {
   } catch (error) {
     check("cdp", false, `CDP endpoint is unreachable: ${error.message}`);
   }
-  let url;
+  let entryUrl;
   try {
-    url = validateEnterpriseUrl();
-    check("configuredUrl", true, `Gemini URL ${url.origin} is allowed.`);
+    entryUrl = validateEntryUrl();
+    check("configuredUrl", true, `Entry host ${entryUrl.hostname} is allowed.`);
   } catch (error) {
     check("configuredUrl", false, error.message);
   }
   try {
     browser = await chromium.connectOverCDP(cdp);
     check("chrome", browser.contexts().length > 0, "A CDP browser context is available.");
-    const page = browser.contexts()[0]?.pages()[0] || await browser.contexts()[0]?.newPage();
-    if (!page || !url) {
-      check("geminiPage", false, "Gemini page cannot be checked until browser and URL are configured.");
+    const context = browser.contexts()[0];
+    const existingPage = context ? await findUsableGeminiPage(context) : null;
+    if (existingPage) {
+      check("geminiPage", true, `Authenticated Gemini application page found at ${hostnameOnly(existingPage.url())}.`);
+      check("prompt", await hasPromptField(existingPage), "Gemini prompt field is available.");
+      check("authenticated", true, "An existing Gemini application page appears authenticated.");
+    } else if (!context || !entryUrl) {
+      check("geminiPage", false, "Gemini page cannot be checked until a browser context and entry URL are available.");
+      check("authenticated", false, "Manual authentication is required at the configured HKUST entry point.");
     } else {
-      await page.goto(url.href, { waitUntil: "domcontentloaded", timeout: 15000 });
-      check("geminiPage", true, `Gemini page loaded at ${new URL(page.url()).origin}.`);
-      const authenticated = !isAuthenticationRequired(page.url(), await page.locator("body").innerText().catch(() => ""));
-      check("authenticated", authenticated, authenticated ? "The page does not appear to require sign-in." : "Manual Gemini authentication is required.");
+      const page = context.pages()[0] || await context.newPage();
+      await page.goto(entryUrl.href, { waitUntil: "domcontentloaded", timeout: 15000 });
+      const bodyText = await page.locator("body").innerText().catch(() => "");
+      check("geminiPage", true, `Entry page reached ${hostnameOnly(page.url())}.`);
+      const authenticated = !isAuthenticationRequired(page.url(), bodyText) && !isProviderSignInPage(page.url(), bodyText);
+      check("prompt", authenticated && await hasPromptField(page), authenticated ? "Gemini prompt field is available." : "Gemini prompt field is not available yet.");
+      check("authenticated", authenticated, authenticated ? "The page does not appear to require sign-in." : "Manual authentication is required at the configured HKUST entry point.");
     }
   } catch (error) {
     check("chrome", false, `Could not inspect Chrome through CDP: ${error.message}`);

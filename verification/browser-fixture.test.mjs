@@ -14,7 +14,7 @@ const executable = process.env.CHROME_PATH ||
 function runAsk(url, cdpUrl) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [askScript, "--prompt", "fixture prompt"], {
-      env: { ...process.env, GEMINI_ENTERPRISE_URL: url, GEMINI_BRIDGE_ALLOWED_HOSTS: "127.0.0.1", GEMINI_BRIDGE_CDP_URL: cdpUrl },
+      env: { ...process.env, GEMINI_BRIDGE_ENTRY_URL: url, GEMINI_BRIDGE_ALLOWED_HOSTS: "127.0.0.1", GEMINI_BRIDGE_CDP_URL: cdpUrl },
       stdio: ["ignore", "pipe", "pipe"]
     });
     let stdout = "";

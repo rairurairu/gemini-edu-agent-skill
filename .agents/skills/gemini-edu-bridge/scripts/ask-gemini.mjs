@@ -6,7 +6,8 @@ import process from "node:process";
 const MODES = new Set(["general", "handoff", "log", "research", "review"]);
 const MAX_INPUT_BYTES = 128 * 1024;
 const DEFAULT_CDP = "http://127.0.0.1:9222";
-const DEFAULT_ENTERPRISE_URL = "https://gemini.google.com/";
+const DEFAULT_ENTRY_URL = "https://gemini.ust.hk/";
+const DEFAULT_ALLOWED_HOSTS = ["gemini.ust.hk", "vertexaisearch.cloud.google"];
 const MODEL_RESPONSE_SELECTOR = "main [data-message-author-role='model'], main [data-testid='model-response'], main [data-testid='response-model']";
 const GENERATION_SELECTOR = "button:enabled, [role='button']:not([aria-disabled='true'])";
 const modeInstructions = {
@@ -72,21 +73,21 @@ export function bridgeErrorCode(error) {
 }
 
 export function allowedHosts() {
-  return (process.env.GEMINI_BRIDGE_ALLOWED_HOSTS || "gemini.google.com")
+  return (process.env.GEMINI_BRIDGE_ALLOWED_HOSTS || DEFAULT_ALLOWED_HOSTS.join(","))
     .split(",")
     .map((host) => host.trim().toLowerCase())
     .filter(Boolean);
 }
 
-export function validateEnterpriseUrl(value = process.env.GEMINI_ENTERPRISE_URL || DEFAULT_ENTERPRISE_URL) {
+export function validateEntryUrl(value = process.env.GEMINI_BRIDGE_ENTRY_URL || DEFAULT_ENTRY_URL) {
   let parsedUrl;
   try {
     parsedUrl = new URL(value);
   } catch {
-    throw Object.assign(new Error("GEMINI_ENTERPRISE_URL is not a valid URL."), { code: "INVALID_URL" });
+    throw Object.assign(new Error("GEMINI_BRIDGE_ENTRY_URL is not a valid URL."), { code: "INVALID_URL" });
   }
   if (!["http:", "https:"].includes(parsedUrl.protocol) || parsedUrl.username || parsedUrl.password) {
-    throw Object.assign(new Error("GEMINI_ENTERPRISE_URL must be an HTTP(S) URL without credentials."), { code: "INVALID_URL" });
+    throw Object.assign(new Error("GEMINI_BRIDGE_ENTRY_URL must be an HTTP(S) URL without credentials."), { code: "INVALID_URL" });
   }
   const hostname = parsedUrl.hostname.toLowerCase();
   const permitted = allowedHosts().some((host) => hostname === host || hostname.endsWith(`.${host}`));
@@ -94,6 +95,33 @@ export function validateEnterpriseUrl(value = process.env.GEMINI_ENTERPRISE_URL 
     throw Object.assign(new Error(`Gemini host "${hostname}" is not allowed. Add it to GEMINI_BRIDGE_ALLOWED_HOSTS to explicitly allow it.`), { code: "HOST_NOT_ALLOWED" });
   }
   return parsedUrl;
+}
+
+export function isAllowedHost(value) {
+  const hostname = value instanceof URL ? value.hostname : new URL(value).hostname;
+  return allowedHosts().some((host) => hostname.toLowerCase() === host || hostname.toLowerCase().endsWith(`.${host}`));
+}
+
+export function isProviderSignInPage(url, bodyText = "") {
+  return /provider\s+sign[- ]?in|workforce\s+identity|provider\s+id|identity\s+pool/i.test(`${url}\n${bodyText.slice(0, 5000)}`);
+}
+
+export function isUsableApplicationPageInfo({ url, bodyText = "", hasPrompt = false }) {
+  if (!isAllowedHost(url) || isAuthenticationRequired(url, bodyText) || isProviderSignInPage(url, bodyText)) return false;
+  return hasPrompt;
+}
+
+export function navigationTarget(pageInfos, entryUrl = DEFAULT_ENTRY_URL) {
+  const index = pageInfos.findIndex((page) => isUsableApplicationPageInfo(page));
+  return index >= 0 ? { type: "reuse", index } : { type: "entry", url: entryUrl };
+}
+
+export function hostnameOnly(value) {
+  try {
+    return new URL(value).hostname;
+  } catch {
+    return "unknown";
+  }
 }
 
 async function readPrompt(options) {
@@ -126,6 +154,20 @@ async function getPromptField(page) {
     () => page.locator('input[type="text"]'),
     () => page.locator('[contenteditable="true"]')
   ]);
+}
+
+export async function hasPromptField(page) {
+  return Boolean(await getPromptField(page));
+}
+
+export async function findUsableGeminiPage(context) {
+  for (const page of context.pages()) {
+    const url = page.url();
+    if (!isAllowedHost(url)) continue;
+    const bodyText = await page.locator("body").innerText().catch(() => "");
+    if (isUsableApplicationPageInfo({ url, bodyText, hasPrompt: await hasPromptField(page) })) return page;
+  }
+  return null;
 }
 
 async function textOf(locator) {
@@ -221,7 +263,7 @@ export async function waitForGenerationFinish(page, baseline, startedWithControl
 
 async function run(prompt) {
   const cdpUrl = process.env.GEMINI_BRIDGE_CDP_URL || DEFAULT_CDP;
-  const parsedUrl = validateEnterpriseUrl();
+  const entryUrl = validateEntryUrl();
 
   let browser;
   try {
@@ -232,15 +274,19 @@ async function run(prompt) {
     }
     const context = browser.contexts()[0];
     if (!context) throw Object.assign(new Error("No browser context is available."), { code: "BROWSER_CONTEXT_NOT_FOUND" });
-    let page = context.pages().find((candidate) => candidate.url().startsWith(parsedUrl.origin));
-    if (!page) page = await context.newPage();
-    try {
-      await page.goto(parsedUrl.href, { waitUntil: "domcontentloaded", timeout: 30000 });
-    } catch (error) {
-      if (error.name === "TimeoutError") throw Object.assign(new Error("Timed out loading Gemini Enterprise."), { code: "TIMEOUT" });
-      throw error;
+    let page = await findUsableGeminiPage(context);
+    if (!page) {
+      page = context.pages()[0] || await context.newPage();
+      try {
+        await page.goto(entryUrl.href, { waitUntil: "domcontentloaded", timeout: 30000 });
+      } catch (error) {
+        if (error.name === "TimeoutError") throw Object.assign(new Error("Timed out loading the Gemini Enterprise entry URL."), { code: "TIMEOUT" });
+        throw error;
+      }
+      if (!isAllowedHost(page.url())) throw Object.assign(new Error(`Gemini redirected to an unallowed host: ${hostnameOnly(page.url())}.`), { code: "HOST_NOT_ALLOWED" });
     }
-    if (isAuthenticationRequired(page.url(), await page.locator("body").innerText().catch(() => ""))) throw Object.assign(new Error("The dedicated browser is not authenticated to Gemini Enterprise."), { code: "AUTH_REQUIRED" });
+    const pageBody = await page.locator("body").innerText().catch(() => "");
+    if (isAuthenticationRequired(page.url(), pageBody) || isProviderSignInPage(page.url(), pageBody)) throw Object.assign(new Error("The dedicated browser requires manual HKUST authentication."), { code: "AUTH_REQUIRED" });
     const field = await page.waitForFunction(() => Boolean(document.querySelector("textarea, [contenteditable='true'], input[type='text']")), { timeout: 15000 })
       .then(() => getPromptField(page));
     if (!field) throw Object.assign(new Error("Gemini prompt field was not found."), { code: "PROMPT_FIELD_NOT_FOUND" });
