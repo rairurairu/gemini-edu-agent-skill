@@ -2,6 +2,8 @@
 import { chromium } from "playwright-core";
 import { pathToFileURL } from "node:url";
 import process from "node:process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 
 const MODES = new Set(["general", "handoff", "log", "research", "review"]);
 const MAX_INPUT_BYTES = 128 * 1024;
@@ -9,6 +11,9 @@ const DEFAULT_CDP = "http://127.0.0.1:9222";
 const DEFAULT_ENTRY_URL = "https://gemini.ust.hk/";
 const DEFAULT_ALLOWED_HOSTS = ["gemini.ust.hk", "vertexaisearch.cloud.google"];
 const HKUST_HOST = "gemini.ust.hk";
+const AUTH_HOSTS = new Set(["login.microsoftonline.com"]);
+const DEFAULT_CREDENTIALS_PATH = `${process.env.USERPROFILE || process.env.HOME || ""}\\.gemini-edu-bridge\\credentials\\hkust.json`;
+const execFileAsync = promisify(execFile);
 const HKUST_TERMS_MARKERS = /HKUST[\s\S]{0,160}Gemini Enterprise|Gemini Enterprise[\s\S]{0,160}HKUST/i;
 const HKUST_ACCEPT_NAME = /^(?:I Accept|\[I Accept\])$/i;
 const MODEL_RESPONSE_SELECTOR = "main [data-message-author-role='model'], main [data-testid='model-response'], main [data-testid='response-model']";
@@ -69,6 +74,94 @@ export function inspectInput(input) {
 export function isAuthenticationRequired(url, bodyText = "") {
   return /sign[- ]?in|login|accounts\.google/i.test(url) ||
     /sign in|log in|authenticate/i.test(bodyText.slice(0, 3000));
+}
+
+export function autoLoginEnabled(value = process.env.GEMINI_BRIDGE_AUTO_LOGIN) {
+  return ["1", "true", "yes"].includes(String(value ?? "false").toLowerCase());
+}
+
+export function isRecognizedAuthHost(value) {
+  try {
+    return AUTH_HOSTS.has(new URL(value).hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function authInteractionRequired(bodyText) {
+  return /mfa|multi-factor|authenticator|verification code|security challenge|captcha|recaptcha|password reset|recovery code|security question|oauth consent/i.test(bodyText.slice(0, 10000));
+}
+
+async function visibleUnique(page, selector) {
+  const locator = page.locator(selector);
+  const visible = [];
+  for (let index = 0; index < await locator.count(); index += 1) {
+    if (await locator.nth(index).isVisible().catch(() => false)) visible.push(locator.nth(index));
+  }
+  if (visible.length > 1) throw Object.assign(new Error("Authentication form is ambiguous."), { code: "AUTH_INTERACTION_REQUIRED" });
+  return visible[0] || null;
+}
+
+export async function authenticationState(page) {
+  if (!isRecognizedAuthHost(page.url())) return { state: "UNKNOWN_HOST" };
+  const bodyText = await page.locator("body").innerText().catch(() => "");
+  if (authInteractionRequired(bodyText)) return { state: "INTERACTION_REQUIRED" };
+  const email = await visibleUnique(page, 'input[type="email"][name="loginfmt"]');
+  const password = await visibleUnique(page, 'input[type="password"][name="passwd"]');
+  return {
+    state: password ? "PASSWORD_REQUIRED" : email ? "EMAIL_REQUIRED" : "INTERACTION_REQUIRED",
+    email,
+    password
+  };
+}
+
+async function loadCredentials() {
+  const path = process.env.GEMINI_BRIDGE_CREDENTIALS_PATH || DEFAULT_CREDENTIALS_PATH;
+  let output;
+  try {
+    output = await execFileAsync("powershell.exe", [
+      "-NoProfile", "-NonInteractive", "-Command",
+      "$d=Get-Content -Raw -LiteralPath $env:GEMINI_BRIDGE_CREDENTIALS_PATH | ConvertFrom-Json; " +
+      "$s=ConvertTo-SecureString $d.password; " +
+      "$b=[Runtime.InteropServices.Marshal]::SecureStringToBSTR($s); " +
+      "try { [Console]::Out.Write($d.email); [Console]::Out.Write([char]0); [Console]::Out.Write([Runtime.InteropServices.Marshal]::PtrToStringBSTR($b)) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }"
+    ], { env: { ...process.env, GEMINI_BRIDGE_CREDENTIALS_PATH: path }, windowsHide: true, maxBuffer: 16 * 1024 });
+  } catch {
+    throw Object.assign(new Error("HKUST credentials are not configured. Run scripts\\configure-credentials.ps1 on this Windows machine."), { code: "AUTH_CREDENTIALS_NOT_CONFIGURED" });
+  }
+  const separator = output.stdout.indexOf("\0");
+  if (separator <= 0 || separator === output.stdout.length - 1) {
+    throw Object.assign(new Error("HKUST credentials are not configured. Run scripts\\configure-credentials.ps1 on this Windows machine."), { code: "AUTH_CREDENTIALS_NOT_CONFIGURED" });
+  }
+  return { email: output.stdout.slice(0, separator), password: output.stdout.slice(separator + 1) };
+}
+
+export async function authenticateIfNeeded(page, credentialProvider = loadCredentials) {
+  if (!isRecognizedAuthHost(page.url())) return false;
+  if (!autoLoginEnabled()) throw Object.assign(new Error("Manual HKUST authentication is required."), { code: "AUTH_INTERACTION_REQUIRED" });
+  const credentials = await credentialProvider();
+  try {
+    for (let step = 0; step < 4; step += 1) {
+      const state = await authenticationState(page);
+      if (state.state === "UNKNOWN_HOST" || state.state === "INTERACTION_REQUIRED") {
+        throw Object.assign(new Error("Manual authentication is required for this sign-in state."), { code: "AUTH_INTERACTION_REQUIRED" });
+      }
+      if (state.state === "EMAIL_REQUIRED") {
+        await state.email.fill(credentials.email);
+      } else if (state.state === "PASSWORD_REQUIRED") {
+        await state.password.fill(credentials.password);
+      }
+      const submit = await visibleUnique(page, '#idSIButton9, input[type="submit"][name="login"], button[type="submit"]');
+      if (!submit) throw Object.assign(new Error("Manual authentication is required; no unambiguous sign-in control was found."), { code: "AUTH_INTERACTION_REQUIRED" });
+      await submit.click();
+      await page.waitForLoadState("domcontentloaded", { timeout: 15000 }).catch(() => {});
+      if (isAllowedHost(page.url()) && new URL(page.url()).hostname.toLowerCase() !== HKUST_HOST) return true;
+    }
+    throw Object.assign(new Error("Authentication did not reach Gemini Enterprise."), { code: "AUTH_INTERACTION_REQUIRED" });
+  } finally {
+    credentials.password = "";
+    credentials.email = "";
+  }
 }
 
 export function bridgeErrorCode(error) {
@@ -347,13 +440,14 @@ async function run(prompt) {
     const termsAccepted = await acceptHkustTermsIfNeeded(page);
     if (termsAccepted) {
       await Promise.race([
-        page.waitForURL((url) => isAllowedHost(url) && url.hostname.toLowerCase() !== HKUST_HOST, { timeout: 30000 }),
+        page.waitForURL((url) => (isAllowedHost(url) || isRecognizedAuthHost(url)) && url.hostname.toLowerCase() !== HKUST_HOST, { timeout: 30000 }),
         page.waitForFunction(() => Boolean(document.querySelector("textarea, [contenteditable='true'], input[type='text']")), { timeout: 30000 })
       ]).catch((error) => {
         if (error.name === "TimeoutError") throw Object.assign(new Error("HKUST terms acceptance did not reach Gemini Enterprise."), { code: "TIMEOUT" });
         throw error;
       });
     }
+    await authenticateIfNeeded(page);
     const pageBody = await page.locator("body").innerText().catch(() => "");
     if (isProviderSignInPage(page.url(), pageBody)) throw Object.assign(new Error("The dedicated browser is on a Workforce Identity provider sign-in page; complete the HKUST flow manually."), { code: "PROVIDER_SIGN_IN" });
     if (isAuthenticationRequired(page.url(), pageBody)) throw Object.assign(new Error("The dedicated browser requires manual HKUST authentication."), { code: "AUTH_REQUIRED" });

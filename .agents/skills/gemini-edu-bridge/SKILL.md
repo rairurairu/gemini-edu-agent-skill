@@ -37,7 +37,7 @@ Failures use `{"ok":false,"error":{"code":"...","message":"..."}}` and a non-zer
 ## Operational rules
 
 - The bridge connects to the dedicated Chrome instance at `GEMINI_BRIDGE_CDP_URL` (default `http://127.0.0.1:9222`).
-- The user must authenticate manually. The bridge never handles passwords, SSO, MFA, CAPTCHA, cookies, or tokens.
+- Manual authentication remains the default. On Windows only, optional local DPAPI credentials can be provisioned with `powershell -ExecutionPolicy Bypass -File scripts/configure-credentials.ps1`; set `GEMINI_BRIDGE_AUTO_LOGIN=true` to use them for the explicitly recognized HKUST sign-in flow. MFA, CAPTCHA, recovery, consent, cookies, and tokens are never automated.
 - The default bootstrap URL is `https://gemini.ust.hk/`; configure it with `GEMINI_BRIDGE_ENTRY_URL` and allow both `gemini.ust.hk` and `vertexaisearch.cloud.google` with `GEMINI_BRIDGE_ALLOWED_HOSTS`.
 - On the exact HKUST terms page only, the bridge auto-clicks one exact `I Accept` link/button by default. Set `GEMINI_BRIDGE_AUTO_ACCEPT_TERMS=0` to require manual acceptance; the doctor never clicks it.
 - Keep prompts concise and redact secrets before invocation; the CLI rejects common credential material.

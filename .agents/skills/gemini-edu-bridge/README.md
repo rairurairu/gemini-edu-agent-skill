@@ -13,9 +13,12 @@ $env:GEMINI_BRIDGE_ALLOWED_HOSTS = "gemini.ust.hk,vertexaisearch.cloud.google"
 # Automatic HKUST terms acceptance is enabled by default; disable if needed:
 # $env:GEMINI_BRIDGE_AUTO_ACCEPT_TERMS = "false"
 node scripts/launch-browser.mjs
-# Authenticate manually in the new browser window.
+# Authenticate manually in the new browser window (default).
+# Optional Windows-only unattended bootstrap:
+# powershell -ExecutionPolicy Bypass -File scripts/configure-credentials.ps1
+# $env:GEMINI_BRIDGE_AUTO_LOGIN = "true"
 node scripts/doctor.mjs
 Get-Content request.txt | node scripts/ask-gemini.mjs --stdin --mode handoff
 ```
 
-The scripts never automate credentials or export browser state. Existing authenticated application pages are reused as-is, including runtime URLs created by Gemini; those URLs are never persisted. See `references/` for UI assumptions, security rules, troubleshooting, and agent-specific installation.
+The scripts never export browser state. Credential login is opt-in and Windows-only: the provisioning helper stores the email and a DPAPI-encrypted password outside the repository under `%USERPROFILE%\\.gemini-edu-bridge\\credentials\\hkust.json`; MFA, CAPTCHA, and unexpected authentication states stop for manual interaction. Existing authenticated application pages are reused as-is, including runtime URLs created by Gemini; those URLs are never persisted. See `references/` for UI assumptions, security rules, troubleshooting, and agent-specific installation.

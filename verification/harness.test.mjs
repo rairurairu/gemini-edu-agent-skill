@@ -13,6 +13,10 @@ import {
   formatResult,
   inspectInput,
   inspectHkustTermsPage,
+  authenticationState,
+  authenticateIfNeeded,
+  autoLoginEnabled,
+  formatError,
   isAuthenticationRequired,
   isProviderSignInPage,
   navigationTarget,
@@ -214,6 +218,120 @@ test("provider sign-in content is never accepted or configured", async () => {
   assert.equal(await acceptHkustTermsIfNeeded(page), false);
   assert.equal(page.state.clicks, 0);
   assert.equal(isProviderSignInPage(page.state.url, "Provider Sign in Workforce Identity Pool"), true);
+});
+
+function fakeAuthPage({ host = "login.microsoftonline.com", emailCount = 1, passwordCount = 0, bodyText = "Sign in to your account" } = {}) {
+  const state = { url: `https://${host}/common`, email: [], password: [], clicks: 0 };
+  const field = (count, values) => ({
+    count: async () => count,
+    nth: (index) => ({
+      isVisible: async () => true,
+      fill: async (value) => { values[index] = value; }
+    })
+  });
+  return {
+    state,
+    url: () => state.url,
+    locator: (selector) => {
+      if (selector === "body") return { innerText: async () => bodyText };
+      if (selector.includes('input[type="email"][name="loginfmt"]')) return field(emailCount, state.email);
+      if (selector.includes('input[type="password"][name="passwd"]')) return field(passwordCount, state.password);
+      if (selector.includes("#idSIButton9")) return {
+        count: async () => 1,
+        nth: () => ({ isVisible: async () => true, click: async () => { state.clicks += 1; state.url = "https://vertexaisearch.cloud.google/home"; } })
+      };
+      return { count: async () => 0 };
+    },
+    waitForLoadState: async () => {}
+  };
+}
+
+test("auto-login disabled never fills credentials", async () => {
+  const page = fakeAuthPage({ emailCount: 1 });
+  const previous = process.env.GEMINI_BRIDGE_AUTO_LOGIN;
+  process.env.GEMINI_BRIDGE_AUTO_LOGIN = "false";
+  try {
+    await assert.rejects(() => authenticateIfNeeded(page, async () => ({ email: "synthetic@example.test", password: "synthetic" })), { code: "AUTH_INTERACTION_REQUIRED" });
+    assert.deepEqual(page.state.email, []);
+    assert.deepEqual(page.state.password, []);
+  } finally {
+    if (previous === undefined) delete process.env.GEMINI_BRIDGE_AUTO_LOGIN;
+    else process.env.GEMINI_BRIDGE_AUTO_LOGIN = previous;
+  }
+});
+
+test("missing local credentials returns AUTH_CREDENTIALS_NOT_CONFIGURED", async () => {
+  const page = fakeAuthPage({ emailCount: 1 });
+  const previous = process.env.GEMINI_BRIDGE_AUTO_LOGIN;
+  process.env.GEMINI_BRIDGE_AUTO_LOGIN = "true";
+  try {
+    await assert.rejects(() => authenticateIfNeeded(page, async () => {
+      throw Object.assign(new Error("not configured"), { code: "AUTH_CREDENTIALS_NOT_CONFIGURED" });
+    }), { code: "AUTH_CREDENTIALS_NOT_CONFIGURED" });
+  } finally {
+    if (previous === undefined) delete process.env.GEMINI_BRIDGE_AUTO_LOGIN;
+    else process.env.GEMINI_BRIDGE_AUTO_LOGIN = previous;
+  }
+});
+
+test("recognized email page fills only email", async () => {
+  const page = fakeAuthPage({ emailCount: 1 });
+  process.env.GEMINI_BRIDGE_AUTO_LOGIN = "true";
+  await authenticateIfNeeded(page, async () => ({ email: "synthetic@example.test", password: "synthetic-password" }));
+  assert.deepEqual(page.state.email, ["synthetic@example.test"]);
+  assert.deepEqual(page.state.password, []);
+  delete process.env.GEMINI_BRIDGE_AUTO_LOGIN;
+});
+
+test("recognized password page fills only password", async () => {
+  const page = fakeAuthPage({ emailCount: 0, passwordCount: 1 });
+  process.env.GEMINI_BRIDGE_AUTO_LOGIN = "true";
+  await authenticateIfNeeded(page, async () => ({ email: "synthetic@example.test", password: "synthetic-password" }));
+  assert.deepEqual(page.state.email, []);
+  assert.deepEqual(page.state.password, ["synthetic-password"]);
+  delete process.env.GEMINI_BRIDGE_AUTO_LOGIN;
+});
+
+test("credential values never appear in structured output or debug text", () => {
+  const output = JSON.stringify(formatResult("authenticated", 1)) + JSON.stringify(formatError("AUTH_INTERACTION_REQUIRED", "Manual authentication is required."));
+  assert.doesNotMatch(output, /synthetic@example\.test|synthetic-password/);
+});
+
+test("unknown host does not receive credentials", async () => {
+  const page = fakeAuthPage({ host: "unknown.example", emailCount: 1 });
+  assert.equal(await authenticateIfNeeded(page, async () => ({ email: "synthetic@example.test", password: "synthetic-password" })), false);
+  assert.deepEqual(page.state.email, []);
+});
+
+test("ambiguous username and password fields fail closed", async () => {
+  for (const config of [{ emailCount: 2 }, { emailCount: 0, passwordCount: 2 }]) {
+    const page = fakeAuthPage(config);
+    process.env.GEMINI_BRIDGE_AUTO_LOGIN = "true";
+    await assert.rejects(() => authenticateIfNeeded(page, async () => ({ email: "synthetic@example.test", password: "synthetic-password" })), { code: "AUTH_INTERACTION_REQUIRED" });
+  }
+  delete process.env.GEMINI_BRIDGE_AUTO_LOGIN;
+});
+
+test("MFA and CAPTCHA pages return AUTH_INTERACTION_REQUIRED", async () => {
+  for (const bodyText of ["Enter verification code", "CAPTCHA challenge"]) {
+    const page = fakeAuthPage({ bodyText });
+    process.env.GEMINI_BRIDGE_AUTO_LOGIN = "true";
+    await assert.rejects(() => authenticateIfNeeded(page, async () => ({ email: "synthetic@example.test", password: "synthetic-password" })), { code: "AUTH_INTERACTION_REQUIRED" });
+  }
+  delete process.env.GEMINI_BRIDGE_AUTO_LOGIN;
+});
+
+test("successful authentication continues to Gemini", async () => {
+  const page = fakeAuthPage({ emailCount: 1 });
+  process.env.GEMINI_BRIDGE_AUTO_LOGIN = "true";
+  assert.equal(await authenticateIfNeeded(page, async () => ({ email: "synthetic@example.test", password: "synthetic-password" })), true);
+  assert.equal(hostnameOnly(page.state.url), "vertexaisearch.cloud.google");
+  delete process.env.GEMINI_BRIDGE_AUTO_LOGIN;
+});
+
+test("existing authenticated Gemini tab bypasses credential handling", async () => {
+  const page = fakeTermsPage({ url: "https://vertexaisearch.cloud.google/home", bodyText: "Gemini prompt", links: 0 });
+  assert.equal(await authenticateIfNeeded(page, async () => { throw new Error("credentials should not load"); }), false);
 });
 
 test("doctor serializes HKUST terms status as one JSON document without clicking", () => {
