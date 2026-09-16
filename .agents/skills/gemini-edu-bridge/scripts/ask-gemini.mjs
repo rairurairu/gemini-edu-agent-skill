@@ -40,8 +40,7 @@ function fail(code, message, details = {}) {
   const result = formatError(code, message);
   if (details.authStage) result.error.authStage = details.authStage;
   if (details.authTrace) result.error.authTrace = details.authTrace;
-  process.stdout.write(JSON.stringify(result) + "\n");
-  process.exitCode = 1;
+  process.stdout.write(JSON.stringify(result) + "\n", () => process.exit(1));
 }
 
 function parseArgs(argv) {
@@ -1046,7 +1045,7 @@ async function run(prompt) {
     await waitForGenerationFinish(page, baseline, startedWithControl);
     return await extractResponse(page, baseline);
   } finally {
-    await browser?.close();
+    await browser?._connection.close();
   }
 }
 
@@ -1056,7 +1055,7 @@ async function main() {
     const options = parseArgs(process.argv.slice(2));
     const prompt = await readPrompt(options);
     const response = await run(prompt);
-    process.stdout.write(JSON.stringify(formatResult(response, Date.now() - started)) + "\n");
+    process.stdout.write(JSON.stringify(formatResult(response, Date.now() - started)) + "\n", () => process.exit(0));
   } catch (error) {
     fail(bridgeErrorCode(error), error.message || String(error), error);
   }
