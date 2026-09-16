@@ -18,6 +18,7 @@ const execFileAsync = promisify(execFile);
 const HKUST_TERMS_MARKERS = /HKUST[\s\S]{0,160}Gemini Enterprise|Gemini Enterprise[\s\S]{0,160}HKUST/i;
 const HKUST_ACCEPT_NAME = /^(?:I Accept|\[I Accept\])$/i;
 const MODEL_RESPONSE_SELECTOR = "main [data-message-author-role='model'], main [data-testid='model-response'], main [data-testid='response-model']";
+const SHADOW_MODEL_RESPONSE_SELECTOR = "ucs-standalone-app ucs-results ucs-conversation ucs-summary ucs-text-streamer ucs-response-markdown ucs-fast-markdown .markdown-document";
 const GENERATION_SELECTOR = "button:enabled, [role='button']:not([aria-disabled='true'])";
 const modeInstructions = {
   general: "",
@@ -885,7 +886,7 @@ export function selectResponseText(candidates, beforeText = "") {
 }
 
 export function getModelResponseLocators(page) {
-  return [page.locator(MODEL_RESPONSE_SELECTOR)];
+  return [page.locator(MODEL_RESPONSE_SELECTOR), page.locator(SHADOW_MODEL_RESPONSE_SELECTOR)];
 }
 
 async function getModelResponseEntries(page) {
