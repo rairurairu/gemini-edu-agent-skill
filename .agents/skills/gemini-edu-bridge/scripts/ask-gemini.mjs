@@ -209,7 +209,7 @@ export async function continueAfterMicrosoftKmsi(page, { progress, trace = [], t
   if (transition.state === "STALLED") {
     throw Object.assign(new Error("Microsoft KMSI did not transition to Gemini Enterprise."), {
       code: "AUTH_KMSI_STEP_STALLED",
-      authStage: "MICROSOFT_KMSI_REQUIRED",
+      authStage: "MICROSOFT_KMSI_TRANSITION_WAIT",
       authTrace: trace
     });
   }
@@ -220,9 +220,17 @@ export async function continueAfterMicrosoftKmsi(page, { progress, trace = [], t
       authTrace: trace
     });
   }
-  throw Object.assign(new Error("Microsoft KMSI requires manual interaction to continue safely."), {
+  if (transition.state === "DUO_MFA_REQUIRED" ||
+      transition.state === "DUO_TRUST_DEVICE_REQUIRED" ||
+      transition.state === "EMAIL_REQUIRED" ||
+      transition.state === "PASSWORD_REQUIRED" ||
+      transition.state === "INTERACTION_REQUIRED" ||
+      transition.state === "PENDING") {
+    return { state: "CONTINUE", auth: transition };
+  }
+  throw Object.assign(new Error("Microsoft KMSI reached an unrecognized authentication state."), {
     code: "AUTH_INTERACTION_REQUIRED",
-    authStage: "MICROSOFT_KMSI_REQUIRED",
+    authStage: "MICROSOFT_KMSI_TRANSITION_WAIT",
     authTrace: trace
   });
 }
@@ -529,7 +537,9 @@ export async function authenticateIfNeeded(page, credentialProvider = loadCreden
         throw Object.assign(new Error("Manual authentication is required for this sign-in state."), { code: "AUTH_INTERACTION_REQUIRED", authStage: state.state, authTrace });
       }
       if (state.state === "MICROSOFT_KMSI_REQUIRED") {
-        return await continueAfterMicrosoftKmsi(page, { progress, trace: authTrace });
+        const kmsiResult = await continueAfterMicrosoftKmsi(page, { progress, trace: authTrace });
+        if (kmsiResult === true) return true;
+        continue;
       }
       if (state.state === "EMAIL_REQUIRED") {
         await state.email.fill(credentials.email);
@@ -576,7 +586,9 @@ export async function authenticateIfNeeded(page, credentialProvider = loadCreden
         throw Object.assign(new Error("Manual Duo MFA is required to continue authentication."), { code: "AUTH_INTERACTION_REQUIRED", authStage: "DUO_MFA_REQUIRED", authTrace });
       }
       if (transition.state === "MICROSOFT_KMSI_REQUIRED") {
-        return await continueAfterMicrosoftKmsi(page, { progress, trace: authTrace });
+        const kmsiResult = await continueAfterMicrosoftKmsi(page, { progress, trace: authTrace });
+        if (kmsiResult === true) return true;
+        continue;
       }
       if (transition.state === "REJECTED") {
         throw Object.assign(new Error(`Microsoft ${stage.toLowerCase()} step was rejected.`), { code: `AUTH_${stage}_STEP_REJECTED`, authStage: `${stage}_TRANSITION_WAIT`, authTrace });
