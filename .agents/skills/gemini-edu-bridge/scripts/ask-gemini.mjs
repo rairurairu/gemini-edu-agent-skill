@@ -248,7 +248,7 @@ async function exactWelcomeControls(dialog) {
       if (await control.isVisible().catch(() => false) && await control.isEnabled().catch(() => false)) controls.push(control);
     }
   }
-  if (typeof dialog.locator === "function") {
+  if (controls.length === 0 && typeof dialog.locator === "function") {
     const custom = dialog.locator("md-text-button");
     for (let index = 0; index < await custom.count(); index += 1) {
       const control = custom.nth(index);
@@ -275,7 +275,7 @@ export async function geminiWelcomeState(page) {
     if (/^Welcome to Gemini Enterprise!$/im.test(text.trim())) matches.push(dialog);
   }
   const app = page.locator("ucs-standalone-app");
-  if (typeof app.locator === "function") {
+  if (matches.length === 0 && typeof app.locator === "function") {
     const shadowDialog = app.locator("ucs-welcome-dialog").locator("md-dialog");
     for (let index = 0; index < await shadowDialog.count(); index += 1) {
       const dialog = shadowDialog.nth(index);
