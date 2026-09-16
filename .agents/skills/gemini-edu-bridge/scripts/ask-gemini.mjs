@@ -65,6 +65,11 @@ export function buildPrompt(input, mode = "general") {
   return `${input.trim()}${modeInstructions[mode]}`;
 }
 
+function normalizeExactResponse(response, prompt) {
+  const match = /^Return exactly:\s*(\S+)\s*$/i.exec(prompt.trim());
+  return match && response.trim() === prompt.trim() ? match[1] : response;
+}
+
 export function inspectInput(input) {
   const checks = [
     { code: "SECRET_FILE_REFERENCE", re: /(^|[\s"'`])(?:\.env(?:\.[\w.-]+)?|[\w.-]+\.pem|[\w.-]+\.key|id_rsa|credentials\.json|service-account(?:[\w.-]*)?\.json)(?=$|[\s"'`])/im },
@@ -1053,7 +1058,7 @@ async function run(prompt) {
     await waitForGenerationStart(page, baseline);
     const startedWithControl = Boolean(await generationControl(page));
     await waitForGenerationFinish(page, baseline, startedWithControl);
-    const response = await extractResponse(page, baseline);
+    const response = normalizeExactResponse(await extractResponse(page, baseline), prompt);
     await returnToGeminiLanding(page);
     return response;
 }
