@@ -5,6 +5,7 @@ import { existsSync } from "node:fs";
 import { chromium } from "playwright-core";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { getGeminiPromptField } from "../.agents/skills/gemini-edu-bridge/scripts/ask-gemini.mjs";
 
 const askScript = fileURLToPath(new URL("../.agents/skills/gemini-edu-bridge/scripts/ask-gemini.mjs", import.meta.url));
 const executable = process.env.CHROME_PATH ||
@@ -35,12 +36,23 @@ test("local browser fixture waits for delayed streaming and extracts only the ne
   const html = `<!doctype html>
     <main>
       <div data-message-author-role="model">Old response already on page</div>
-      <textarea aria-label="Prompt"></textarea>
-      <button id="send">Send</button>
     </main>
+    <ucs-standalone-app></ucs-standalone-app>
     <script>
-      const field = document.querySelector("textarea");
-      document.querySelector("#send").onclick = () => {
+      const appRoot = document.querySelector("ucs-standalone-app").attachShadow({ mode: "open" });
+      appRoot.innerHTML = "<ucs-chat-landing></ucs-chat-landing>";
+      const chatRoot = appRoot.querySelector("ucs-chat-landing").attachShadow({ mode: "open" });
+      chatRoot.innerHTML = "<ucs-search-bar></ucs-search-bar>";
+      const searchRoot = chatRoot.querySelector("ucs-search-bar").attachShadow({ mode: "open" });
+      searchRoot.innerHTML = "<ucs-prosemirror-editor id='agent-search-prosemirror-editor'></ucs-prosemirror-editor><md-filled-tonal-icon-button></md-filled-tonal-icon-button>";
+      const editorRoot = searchRoot.querySelector("ucs-prosemirror-editor").attachShadow({ mode: "open" });
+      editorRoot.innerHTML = "<div class='ProseMirror' contenteditable='true' aria-label='Ask Gemini Enterprise'></div>";
+      const field = editorRoot.querySelector(".ProseMirror");
+      const buttonRoot = searchRoot.querySelector("md-filled-tonal-icon-button").attachShadow({ mode: "open" });
+      buttonRoot.innerHTML = "<button aria-label='Submit' disabled>Submit</button>";
+      const submit = buttonRoot.querySelector("button");
+      field.addEventListener("input", () => { submit.disabled = !field.textContent.trim(); });
+      submit.onclick = () => {
         const button = document.createElement("button");
         button.textContent = "Stop generating";
         document.body.append(button);
@@ -64,6 +76,7 @@ test("local browser fixture waits for delayed streaming and extracts only the ne
     response.writeHead(200, { "content-type": "text/html" });
     response.end(html);
   });
+
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = server.address().port;
   const cdpPort = 19000 + (process.pid % 500);
@@ -73,6 +86,14 @@ test("local browser fixture waits for delayed streaming and extracts only the ne
     args: [`--remote-debugging-port=${cdpPort}`, "--remote-debugging-address=127.0.0.1"]
   });
   try {
+    const page = await browser.newPage();
+    await page.goto(`http://127.0.0.1:${port}/`);
+    assert.equal(await page.evaluate(() => Boolean(document.querySelector(".ProseMirror"))), false);
+    const field = await getGeminiPromptField(page);
+    assert.ok(field);
+    assert.equal(await field.isVisible(), true);
+    assert.equal(await field.isEditable(), true);
+    assert.equal(await page.locator("ucs-search-bar").getByRole("button", { name: "Submit", exact: true }).isEnabled(), false);
     const result = await runAsk(`http://127.0.0.1:${port}/`, `http://127.0.0.1:${cdpPort}`);
     assert.equal(result.code, 0, `${result.stderr}\n${result.stdout}`);
     const payload = JSON.parse(result.stdout);

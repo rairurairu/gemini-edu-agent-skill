@@ -730,17 +730,73 @@ async function firstVisible(page, candidates) {
   return null;
 }
 
-async function getPromptField(page) {
-  return firstVisible(page, [
-    () => page.getByRole("textbox", { name: /message|prompt|ask|chat/i }),
-    () => page.locator("textarea"),
-    () => page.locator('input[type="text"]'),
-    () => page.locator('[contenteditable="true"]')
-  ]);
+const GEMINI_PROMPT_SELECTOR = "ucs-prosemirror-editor#agent-search-prosemirror-editor div.ProseMirror[contenteditable='true']";
+const GEMINI_SUBMIT_SELECTOR = "ucs-search-bar";
+
+function geminiPromptLocator(page) {
+  return page.locator("ucs-standalone-app")
+    .locator("ucs-chat-landing")
+    .locator(GEMINI_SUBMIT_SELECTOR)
+    .locator(GEMINI_PROMPT_SELECTOR);
+}
+
+async function resolveGeminiPromptField(page) {
+  const candidates = geminiPromptLocator(page);
+  const usable = [];
+  for (let index = 0; index < await candidates.count(); index += 1) {
+    const candidate = candidates.nth(index);
+    if (
+      await candidate.isVisible().catch(() => false) &&
+      await candidate.isEnabled().catch(() => false) &&
+      await candidate.isEditable().catch(() => false)
+    ) {
+      usable.push(candidate);
+    }
+  }
+  return usable.length === 1 ? usable[0] : null;
+}
+
+export async function getGeminiPromptField(page) {
+  return resolveGeminiPromptField(page);
+}
+
+export async function waitForGeminiPromptReady(page, { timeoutMs = 15000, pollingMs = 100 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() <= deadline) {
+    const field = await resolveGeminiPromptField(page);
+    if (field) return field;
+    await new Promise((resolve) => setTimeout(resolve, pollingMs));
+  }
+  throw Object.assign(new Error("The Gemini chat composer did not become ready."), { code: "GEMINI_PROMPT_NOT_READY" });
+}
+
+async function getGeminiSubmitControl(page) {
+  const candidates = page.locator("ucs-standalone-app")
+    .locator("ucs-chat-landing")
+    .locator(GEMINI_SUBMIT_SELECTOR)
+    .getByRole("button", { name: "Submit", exact: true });
+  const usable = [];
+  for (let index = 0; index < await candidates.count(); index += 1) {
+    const candidate = candidates.nth(index);
+    if (await candidate.isVisible().catch(() => false) && await candidate.isEnabled().catch(() => false)) {
+      usable.push(candidate);
+    }
+  }
+  return usable.length === 1 ? usable[0] : null;
+}
+
+async function waitForGeminiSubmitReady(page, { timeoutMs = 15000, pollingMs = 100 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() <= deadline) {
+    const submit = await getGeminiSubmitControl(page);
+    if (submit) return submit;
+    await new Promise((resolve) => setTimeout(resolve, pollingMs));
+  }
+  throw Object.assign(new Error("The Gemini Submit control did not become ready."), { code: "GEMINI_SUBMIT_NOT_READY" });
 }
 
 export async function hasPromptField(page) {
-  return Boolean(await getPromptField(page));
+  return Boolean(await resolveGeminiPromptField(page));
 }
 
 export async function findUsableGeminiPage(context) {
@@ -872,7 +928,7 @@ async function run(prompt) {
     if (termsAccepted) {
       await Promise.race([
         page.waitForURL((url) => (isAllowedHost(url) || isRecognizedAuthHost(url)) && url.hostname.toLowerCase() !== HKUST_HOST, { timeout: 30000 }),
-        page.waitForFunction(() => Boolean(document.querySelector("textarea, [contenteditable='true'], input[type='text']")), { timeout: 30000 })
+        waitForGeminiPromptReady(page, { timeoutMs: 30000 })
       ]).catch((error) => {
         if (error.name === "TimeoutError") throw Object.assign(new Error("HKUST terms acceptance did not reach Gemini Enterprise."), { code: "TIMEOUT" });
         throw error;
@@ -884,17 +940,11 @@ async function run(prompt) {
     if (isProviderSignInPage(page.url(), pageBody)) throw Object.assign(new Error("The dedicated browser is on a Workforce Identity provider sign-in page; complete the HKUST flow manually."), { code: "PROVIDER_SIGN_IN" });
     if (isAuthenticationRequired(page.url(), pageBody)) throw Object.assign(new Error("The dedicated browser requires manual HKUST authentication."), { code: "AUTH_REQUIRED" });
     if (!isAllowedHost(page.url())) throw Object.assign(new Error(`Gemini is on an unallowed host: ${hostnameOnly(page.url())}.`), { code: "HOST_NOT_ALLOWED" });
-    const field = await page.waitForFunction(() => Boolean(document.querySelector("textarea, [contenteditable='true'], input[type='text']")), { timeout: 15000 })
-      .then(() => getPromptField(page));
-    if (!field) throw Object.assign(new Error("Gemini prompt field was not found."), { code: "PROMPT_FIELD_NOT_FOUND" });
+    const field = await waitForGeminiPromptReady(page);
     const baseline = await captureModelBaseline(page);
     await field.fill(prompt);
-    const send = await firstVisible(page, [
-      () => page.getByRole("button", { name: /send|submit/i }),
-      () => page.locator('button[type="submit"]')
-    ]);
-    if (send) await send.click();
-    else await field.press("Enter");
+    const send = await waitForGeminiSubmitReady(page);
+    await send.click();
     await waitForGenerationStart(page, baseline);
     const startedWithControl = Boolean(await generationControl(page));
     await page.locator(MODEL_RESPONSE_SELECTOR).nth(baseline.count).waitFor({ state: "attached", timeout: 30000 });
