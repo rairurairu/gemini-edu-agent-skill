@@ -249,11 +249,11 @@ async function exactWelcomeControls(dialog) {
     }
   }
   if (controls.length === 0 && typeof dialog.locator === "function") {
-    const custom = dialog.locator("md-text-button");
+    const custom = dialog.locator("md-text-button[data-test-id='welcome-dialog-close-button']");
     for (let index = 0; index < await custom.count(); index += 1) {
-      const control = custom.nth(index);
+      const control = custom.nth(index).locator("button");
       if (
-        /^Get started$/i.test((await control.innerText().catch(() => "")).trim()) &&
+        await control.count() === 1 &&
         await control.isVisible().catch(() => false) &&
         await control.isEnabled().catch(() => false)
       ) controls.push(control);
