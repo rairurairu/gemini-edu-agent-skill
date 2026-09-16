@@ -168,7 +168,7 @@ export async function acceptMicrosoftKmsiIfEnabled(page, trace = []) {
   return true;
 }
 
-export async function waitForPostKmsiTransition(page, { progress, trace = [], timeoutMs = 15000 } = {}) {
+export async function waitForPostKmsiTransition(page, { progress, trace = [], timeoutMs = 60000 } = {}) {
   const deadline = Date.now() + timeoutMs;
   authTraceEvent(trace, "MICROSOFT_KMSI_TRANSITION_WAIT");
   let lastUnknownHost = null;
@@ -196,7 +196,7 @@ export async function waitForPostKmsiTransition(page, { progress, trace = [], ti
   return { state: "STALLED" };
 }
 
-export async function continueAfterMicrosoftKmsi(page, { progress, trace = [], timeoutMs = 15000 } = {}) {
+export async function continueAfterMicrosoftKmsi(page, { progress, trace = [], timeoutMs = 60000 } = {}) {
   try {
     await acceptMicrosoftKmsiIfEnabled(page, trace);
   } catch (error) {
