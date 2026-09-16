@@ -248,7 +248,7 @@ test("provider sign-in content is never accepted or configured", async () => {
   assert.equal(isProviderSignInPage(page.state.url, "Provider Sign in Workforce Identity Pool"), true);
 });
 
-function fakeAuthPage({ host = "login.microsoftonline.com", emailCount = 1, passwordCount = 0, bodyText = "Sign in to your account", stages = null } = {}) {
+function fakeAuthPage({ host = "login.microsoftonline.com", emailCount = 1, passwordCount = 0, bodyText = "Sign in to your account", stages = null, stageUrls = null } = {}) {
   const state = { url: `https://${host}/common`, email: [], password: [], clicks: 0, stage: 0 };
   const current = () => stages ? (stages[state.stage] || { emailCount: 0, passwordCount: 0 }) : { emailCount, passwordCount };
   const field = (count, values) => ({
@@ -269,9 +269,13 @@ function fakeAuthPage({ host = "login.microsoftonline.com", emailCount = 1, pass
         count: async () => 1,
         nth: () => ({ isVisible: async () => true, click: async () => {
           state.clicks += 1;
-          if (stages && state.stage < stages.length - 1) state.stage += 1;
-          else state.url = "https://vertexaisearch.cloud.google/home";
-        } })
+          if (stages && state.stage < stages.length - 1) {
+            state.stage += 1;
+            if (stageUrls?.[state.stage]) state.url = stageUrls[state.stage];
+          } else {
+            state.url = "https://vertexaisearch.cloud.google/home";
+          }
+        }})
       };
       return { count: async () => 0 };
     },
@@ -401,6 +405,58 @@ test("Duo authentication hosts are restricted to duosecurity.com subdomains", ()
   assert.equal(isDuoAuthHost("https://duosecurity.com/"), true);
   assert.equal(isDuoAuthHost("https://duosecurity.com.evil.example/"), false);
   assert.equal(isDuoAuthHost("https://example.com/"), false);
+});
+
+test("password transition routes a valid Duo destination before unknown host fallback", async () => {
+  const page = fakeDuoPage();
+  const result = await waitForAuthTransition(page, {
+    previousState: "PASSWORD_REQUIRED",
+    progress: { emailSubmitted: true, passwordSubmitted: true },
+    timeoutMs: 1000
+  });
+  assert.equal(result.state, "DUO_MFA_REQUIRED");
+  assert.equal((await authenticationState(page, { emailSubmitted: true, passwordSubmitted: true })).state, "DUO_MFA_REQUIRED");
+});
+
+test("password transition routes same-host Duo trust page to guarded trust state", async () => {
+  const page = fakeDuoPage({ bodyText: "Yes, this is my device\nNo, other people use this device" });
+  const result = await waitForAuthTransition(page, {
+    previousState: "PASSWORD_REQUIRED",
+    progress: { emailSubmitted: true, passwordSubmitted: true },
+    timeoutMs: 1000
+  });
+  assert.equal(result.state, "DUO_TRUST_DEVICE_REQUIRED");
+});
+
+test("password transition keeps arbitrary HTTPS destinations as unknown", async () => {
+  const page = fakeAuthPage({ host: "unexpected.example", emailCount: 0, passwordCount: 0 });
+  const result = await waitForAuthTransition(page, {
+    previousState: "PASSWORD_REQUIRED",
+    progress: { emailSubmitted: true, passwordSubmitted: true },
+    timeoutMs: 120
+  });
+  assert.equal(result.state, "UNKNOWN_HOST");
+});
+
+test("full Microsoft password transition enters the existing Duo manual-MFA path", async () => {
+  const page = fakeAuthPage({
+    bodyText: "Approve the push notification to continue",
+    stages: [{ emailCount: 1, passwordCount: 1 }, { emailCount: 0, passwordCount: 1 }],
+    stageUrls: [null, "https://api-84f626fe.duosecurity.com/login"]
+  });
+  const previous = process.env.GEMINI_BRIDGE_AUTO_LOGIN;
+  process.env.GEMINI_BRIDGE_AUTO_LOGIN = "true";
+  try {
+    await assert.rejects(
+      () => authenticateIfNeeded(page, async () => ({ email: "synthetic@example.test", password: "synthetic-password" })),
+      (error) => error.code === "AUTH_INTERACTION_REQUIRED" &&
+        error.authTrace.includes("DUO_MFA_REQUIRED") &&
+        !error.authTrace.includes("UNKNOWN_HOST")
+    );
+  } finally {
+    if (previous === undefined) delete process.env.GEMINI_BRIDGE_AUTO_LOGIN;
+    else process.env.GEMINI_BRIDGE_AUTO_LOGIN = previous;
+  }
 });
 
 test("Duo MFA classification is read-only and wait zero fails closed", async () => {

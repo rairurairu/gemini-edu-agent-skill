@@ -120,6 +120,12 @@ async function visibleUnique(page, selector) {
 }
 
 export async function authenticationState(page, progress = { emailSubmitted: false, passwordSubmitted: false }) {
+  if (isDuoAuthHost(page.url())) {
+    const duoState = await duoTrustDeviceState(page);
+    return duoState.state === "TRUST_DEVICE_REQUIRED"
+      ? { state: "DUO_TRUST_DEVICE_REQUIRED", control: duoState.control }
+      : { state: "DUO_MFA_REQUIRED" };
+  }
   if (!isRecognizedAuthHost(page.url())) return { state: "UNKNOWN_HOST" };
   const bodyText = await page.locator("body").innerText().catch(() => "");
   if (authInteractionRequired(bodyText)) return { state: "INTERACTION_REQUIRED" };
@@ -230,7 +236,7 @@ export async function waitForAuthTransition(page, { previousState, progress, tim
       return { state: "AUTHENTICATED" };
     }
     if (isDuoAuthHost(page.url())) {
-      return { state: "DUO_MFA_REQUIRED" };
+      return authenticationState(page, progress);
     }
     const bodyText = await page.locator("body").innerText().catch(() => "");
     if (authValidationState(bodyText)) return { state: "REJECTED" };
@@ -247,6 +253,13 @@ export async function waitForAuthTransition(page, { previousState, progress, tim
       continue;
     }
     const current = await authenticationState(page, progress);
+    if (current.state === "DUO_MFA_REQUIRED" || current.state === "DUO_TRUST_DEVICE_REQUIRED") {
+      return current;
+    }
+    if (current.state === "UNKNOWN_HOST" && !/^https?:\/\//i.test(page.url())) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      continue;
+    }
     if (current.state !== previousState) return { state: current.state, auth: current };
     if (current.state === "INTERACTION_REQUIRED" && authInteractionRequired(bodyText)) return { state: "INTERACTION_REQUIRED" };
     await new Promise((resolve) => setTimeout(resolve, 100));
