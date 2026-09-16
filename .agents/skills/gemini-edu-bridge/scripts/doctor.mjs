@@ -92,16 +92,12 @@ async function main() {
     }
   } catch (error) {
     check("chrome", false, `Could not inspect Chrome through CDP: ${error.message}`);
-  } finally {
-    await browser?.close();
   }
-  process.stdout.write(serializeDoctorResult());
-  if (!result.ok) process.exitCode = 1;
+  process.stdout.write(serializeDoctorResult(), () => process.exit(result.ok ? 0 : 1));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((error) => {
-    process.stdout.write(serializeDoctorResult({ ok: false, error: { code: "DOCTOR_FAILED", message: error.message } }));
-    process.exitCode = 1;
+    process.stdout.write(serializeDoctorResult({ ok: false, error: { code: "DOCTOR_FAILED", message: error.message } }), () => process.exit(1));
   });
 }
