@@ -18,7 +18,10 @@ const execFileAsync = promisify(execFile);
 const HKUST_TERMS_MARKERS = /HKUST[\s\S]{0,160}Gemini Enterprise|Gemini Enterprise[\s\S]{0,160}HKUST/i;
 const HKUST_ACCEPT_NAME = /^(?:I Accept|\[I Accept\])$/i;
 const MODEL_RESPONSE_SELECTOR = "main [data-message-author-role='model'], main [data-testid='model-response'], main [data-testid='response-model']";
-const SHADOW_MODEL_RESPONSE_SELECTOR = "ucs-standalone-app ucs-results ucs-conversation ucs-summary ucs-text-streamer ucs-response-markdown ucs-fast-markdown .markdown-document";
+const SHADOW_MODEL_RESPONSE_SELECTORS = [
+  "ucs-standalone-app ucs-results ucs-conversation ucs-summary ucs-text-streamer ucs-response-markdown ucs-fast-markdown .markdown-document",
+  "ucs-standalone-app ucs-results ucs-conversation ucs-research-summary ucs-text-streamer ucs-response-markdown ucs-fast-markdown .markdown-document"
+];
 const GENERATION_SELECTOR = "button:enabled, [role='button']:not([aria-disabled='true'])";
 const modeInstructions = {
   general: "",
@@ -256,12 +259,10 @@ async function exactWelcomeControls(dialog) {
   if (controls.length === 0 && typeof dialog.locator === "function") {
     const custom = dialog.locator("md-text-button[data-test-id='welcome-dialog-close-button']");
     for (let index = 0; index < await custom.count(); index += 1) {
-      const control = custom.nth(index).locator("button");
       if (
-        await control.count() === 1 &&
-        await control.isVisible().catch(() => false) &&
-        await control.isEnabled().catch(() => false)
-      ) controls.push(control);
+        await custom.nth(index).isVisible().catch(() => false) &&
+        await custom.nth(index).isEnabled().catch(() => false)
+      ) controls.push(custom.nth(index));
     }
   }
   return controls;
@@ -806,20 +807,29 @@ function geminiPromptLocator(page) {
     .locator(GEMINI_PROMPT_SELECTOR);
 }
 
+function geminiPromptLocators(page) {
+  return [
+    geminiPromptLocator(page),
+    page.locator("ucs-standalone-app").locator(GEMINI_SUBMIT_SELECTOR).locator(GEMINI_PROMPT_SELECTOR)
+  ];
+}
+
 async function resolveGeminiPromptField(page) {
-  const candidates = geminiPromptLocator(page);
-  const usable = [];
-  for (let index = 0; index < await candidates.count(); index += 1) {
-    const candidate = candidates.nth(index);
-    if (
-      await candidate.isVisible().catch(() => false) &&
-      await candidate.isEnabled().catch(() => false) &&
-      await candidate.isEditable().catch(() => false)
-    ) {
-      usable.push(candidate);
+  for (const candidates of geminiPromptLocators(page)) {
+    const usable = [];
+    for (let index = 0; index < await candidates.count(); index += 1) {
+      const candidate = candidates.nth(index);
+      if (
+        await candidate.isVisible().catch(() => false) &&
+        await candidate.isEnabled().catch(() => false) &&
+        await candidate.isEditable().catch(() => false)
+      ) {
+        usable.push(candidate);
+      }
     }
+    if (usable.length === 1) return usable[0];
   }
-  return usable.length === 1 ? usable[0] : null;
+  return null;
 }
 
 export async function getGeminiPromptField(page) {
@@ -836,22 +846,24 @@ export async function waitForGeminiPromptReady(page, { timeoutMs = 15000, pollin
   throw Object.assign(new Error("The Gemini chat composer did not become ready."), { code: "GEMINI_PROMPT_NOT_READY" });
 }
 
-async function getGeminiSubmitControl(page) {
-  const candidates = page.locator("ucs-standalone-app")
-    .locator("ucs-chat-landing")
-    .locator(GEMINI_SUBMIT_SELECTOR)
-    .getByRole("button", { name: "Submit", exact: true });
-  const usable = [];
-  for (let index = 0; index < await candidates.count(); index += 1) {
-    const candidate = candidates.nth(index);
-    if (await candidate.isVisible().catch(() => false) && await candidate.isEnabled().catch(() => false)) {
-      usable.push(candidate);
+export async function getGeminiSubmitControl(page) {
+  const bars = [
+    page.locator("ucs-standalone-app").locator("ucs-chat-landing").locator(GEMINI_SUBMIT_SELECTOR),
+    page.locator("ucs-standalone-app").locator(GEMINI_SUBMIT_SELECTOR)
+  ];
+  for (const bar of bars) {
+    const candidates = bar.getByRole("button", { name: "Submit", exact: true });
+    const usable = [];
+    for (let index = 0; index < await candidates.count(); index += 1) {
+      const candidate = candidates.nth(index);
+      if (await candidate.isVisible().catch(() => false) && await candidate.isEnabled().catch(() => false)) usable.push(candidate);
     }
+    if (usable.length === 1) return usable[0];
   }
-  return usable.length === 1 ? usable[0] : null;
+  return null;
 }
 
-async function waitForGeminiSubmitReady(page, { timeoutMs = 15000, pollingMs = 100 } = {}) {
+export async function waitForGeminiSubmitReady(page, { timeoutMs = 15000, pollingMs = 100 } = {}) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() <= deadline) {
     const submit = await getGeminiSubmitControl(page);
@@ -890,7 +902,7 @@ export function selectResponseText(candidates, beforeText = "") {
 }
 
 export function getModelResponseLocators(page) {
-  return [page.locator(MODEL_RESPONSE_SELECTOR), page.locator(SHADOW_MODEL_RESPONSE_SELECTOR)];
+  return [page.locator(MODEL_RESPONSE_SELECTOR), ...SHADOW_MODEL_RESPONSE_SELECTORS.map((selector) => page.locator(selector))];
 }
 
 async function getModelResponseEntries(page) {
@@ -939,7 +951,7 @@ async function generationControlCount(page) {
   return page.locator(GENERATION_SELECTOR).filter({ hasText: /stop|cancel|generating/i }).count();
 }
 
-async function generationControl(page) {
+export async function generationControl(page) {
   return firstVisible(page, [
     () => page.getByRole("button", { name: /stop|cancel|generating/i }),
     () => page.locator(GENERATION_SELECTOR).filter({ hasText: /stop|cancel|generating/i })
@@ -998,12 +1010,12 @@ export async function waitForGenerationFinish(page, baseline, startedWithControl
   }
 }
 
-async function returnToGeminiLanding(page) {
+export async function returnToGeminiLanding(page) {
   const current = new URL(page.url());
   if (current.hostname.toLowerCase() !== "vertexaisearch.cloud.google") return;
-  const sessionMarker = current.pathname.indexOf("/r/session/");
-  if (sessionMarker < 0) return;
-  current.pathname = current.pathname.slice(0, sessionMarker);
+  const routeMarker = current.pathname.indexOf("/r/");
+  if (routeMarker < 0) return;
+  current.pathname = current.pathname.slice(0, routeMarker);
   await page.goto(current.href, { waitUntil: "domcontentloaded", timeout: 30000 });
 }
 
@@ -1048,6 +1060,7 @@ async function run(prompt) {
       throw Object.assign(new Error("The dedicated browser requires manual HKUST authentication."), { code: "AUTH_REQUIRED" });
     }
     if (!isAllowedHost(page.url())) throw Object.assign(new Error(`Gemini is on an unallowed host: ${hostnameOnly(page.url())}.`), { code: "HOST_NOT_ALLOWED" });
+    await returnToGeminiLanding(page);
     const field = await waitForGeminiPromptReady(page);
     const baseline = await captureModelBaseline(page);
     await field.fill("");

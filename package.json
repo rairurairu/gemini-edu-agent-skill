@@ -9,7 +9,8 @@
   ],
   "scripts": {
     "verify": "node --test verification/*.test.mjs",
-    "verify:live": "node verification/verify-live.mjs"
+    "verify:live": "node verification/verify-live.mjs",
+    "bridge": "node .agents/skills/gemini-edu-bridge/scripts/bridge.mjs"
   },
   "engines": {
     "node": ">=20"

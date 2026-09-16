@@ -8,6 +8,7 @@
     "install-browser": "node scripts/install.mjs",
     "doctor": "node scripts/doctor.mjs",
     "ask": "node scripts/ask-gemini.mjs",
+    "bridge": "node scripts/bridge.mjs",
     "launch-browser": "node scripts/launch-browser.mjs"
   },
   "exports": {
