@@ -631,6 +631,11 @@ test("authenticated Gemini without welcome proceeds normally", async () => {
   assert.equal((await geminiWelcomeState(fakeWelcomePage({ bodyText: "Gemini chat" }))).state, "NOT_WELCOME");
 });
 
+test("recognized Gemini onboarding is authenticated even when stale sign-in text remains", async () => {
+  const page = fakeWelcomePage();
+  assert.equal((await authenticationState(page)).state, "AUTHENTICATED_GEMINI");
+});
+
 test("Microsoft auth with no fields is initializing, not interaction required", async () => {
   const page = fakeAuthPage({ emailCount: 0, passwordCount: 0 });
   assert.equal((await authenticationState(page)).state, "PENDING");

@@ -174,6 +174,10 @@ export async function waitForPostKmsiTransition(page, { progress, trace = [], ti
   let lastUnknownHost = null;
   while (Date.now() < deadline) {
     const currentUrl = page.url();
+    if (await isRecognizedGeminiApplication(page)) {
+      authTraceEvent(trace, "AUTHENTICATED_GEMINI");
+      return { state: "AUTHENTICATED" };
+    }
     if (isAllowedHost(currentUrl) && new URL(currentUrl).hostname.toLowerCase() !== HKUST_HOST) {
       authTraceEvent(trace, "AUTHENTICATED_GEMINI");
       return { state: "AUTHENTICATED" };
@@ -265,6 +269,16 @@ export async function geminiWelcomeState(page) {
   return { state: "GEMINI_WELCOME_REQUIRED", control: controls[0] };
 }
 
+async function isRecognizedGeminiApplication(page) {
+  let parsed;
+  try { parsed = new URL(page.url()); } catch { return false; }
+  if (parsed.protocol !== "https:" || parsed.hostname.toLowerCase() !== "vertexaisearch.cloud.google") return false;
+  if ((await geminiWelcomeState(page)).state === "GEMINI_WELCOME_REQUIRED") return true;
+  const app = page.locator("ucs-standalone-app");
+  if (typeof app.locator !== "function") return false;
+  return Boolean(await hasPromptField(page));
+}
+
 export async function acceptGeminiWelcomeIfNeeded(page, trace = []) {
   const state = await geminiWelcomeState(page);
   if (state.state === "NOT_WELCOME") return false;
@@ -277,6 +291,7 @@ export async function acceptGeminiWelcomeIfNeeded(page, trace = []) {
 }
 
 export async function authenticationState(page, progress = { emailSubmitted: false, passwordSubmitted: false }) {
+  if (await isRecognizedGeminiApplication(page)) return { state: "AUTHENTICATED_GEMINI" };
   if (isDuoAuthHost(page.url())) {
     const duoState = await duoTrustDeviceState(page);
     return duoState.state === "TRUST_DEVICE_REQUIRED"
@@ -982,7 +997,9 @@ async function run(prompt) {
     await acceptGeminiWelcomeIfNeeded(page);
     const pageBody = await page.locator("body").innerText().catch(() => "");
     if (isProviderSignInPage(page.url(), pageBody)) throw Object.assign(new Error("The dedicated browser is on a Workforce Identity provider sign-in page; complete the HKUST flow manually."), { code: "PROVIDER_SIGN_IN" });
-    if (isAuthenticationRequired(page.url(), pageBody)) throw Object.assign(new Error("The dedicated browser requires manual HKUST authentication."), { code: "AUTH_REQUIRED" });
+    if (isAuthenticationRequired(page.url(), pageBody) && !await isRecognizedGeminiApplication(page)) {
+      throw Object.assign(new Error("The dedicated browser requires manual HKUST authentication."), { code: "AUTH_REQUIRED" });
+    }
     if (!isAllowedHost(page.url())) throw Object.assign(new Error(`Gemini is on an unallowed host: ${hostnameOnly(page.url())}.`), { code: "HOST_NOT_ALLOWED" });
     const field = await waitForGeminiPromptReady(page);
     const baseline = await captureModelBaseline(page);
