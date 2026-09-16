@@ -823,24 +823,39 @@ export function selectResponseText(candidates, beforeText = "") {
   throw Object.assign(new Error("Could not identify the final Gemini response."), { code: "RESPONSE_NOT_FOUND" });
 }
 
-async function modelMessages(page) {
-  return page.locator(MODEL_RESPONSE_SELECTOR);
+export function getModelResponseLocators(page) {
+  return [page.locator(MODEL_RESPONSE_SELECTOR)];
+}
+
+async function getModelResponseEntries(page) {
+  const entries = [];
+  for (const locator of getModelResponseLocators(page)) {
+    for (let index = 0; index < await locator.count(); index += 1) {
+      entries.push(locator.nth(index));
+    }
+  }
+  return entries;
+}
+
+export async function getVisibleModelResponses(page) {
+  const entries = [];
+  for (const locator of await getModelResponseEntries(page)) {
+    if (await locator.isVisible().catch(() => false)) entries.push(locator);
+  }
+  return entries;
 }
 
 export async function captureModelBaseline(page) {
-  const locator = await modelMessages(page);
-  const count = await locator.count();
+  const responses = await getModelResponseEntries(page);
   const texts = [];
-  for (let index = 0; index < count; index += 1) texts.push(await textOf(locator.nth(index)));
-  const controls = page.locator(GENERATION_SELECTOR).filter({ hasText: /stop|cancel|generating/i });
-  return { count, texts, generationControlCount: await controls.count() };
+  for (const response of responses) texts.push(await textOf(response));
+  return { count: responses.length, texts, generationControlCount: await generationControlCount(page) };
 }
 
 async function getNewModelResponse(page, baseline) {
-  const locator = await modelMessages(page);
-  const count = await locator.count();
-  if (count <= baseline.count) return null;
-  const response = locator.nth(baseline.count);
+  const responses = await getModelResponseEntries(page);
+  if (responses.length <= baseline.count) return null;
+  const response = responses[baseline.count];
   const text = await textOf(response);
   return { locator: response, text };
 }
@@ -848,10 +863,14 @@ async function getNewModelResponse(page, baseline) {
 export async function extractResponse(page, baseline) {
   const response = await getNewModelResponse(page, baseline);
   if (!response || !response.text) {
-    const count = await (await modelMessages(page)).count();
+    const count = (await getModelResponseEntries(page)).length;
     throw Object.assign(new Error(`Could not identify the newly generated Gemini response (${count} model messages; baseline ${baseline.count}).`), { code: "RESPONSE_NOT_FOUND" });
   }
   return response.text;
+}
+
+async function generationControlCount(page) {
+  return page.locator(GENERATION_SELECTOR).filter({ hasText: /stop|cancel|generating/i }).count();
 }
 
 async function generationControl(page) {
@@ -862,38 +881,51 @@ async function generationControl(page) {
 }
 
 export async function waitForGenerationStart(page, baseline) {
-  await page.waitForFunction(({ selector, count, controlCount }) => {
-    const models = document.querySelectorAll(selector);
-    const controls = [...document.querySelectorAll("button, [role='button']")]
-      .filter((element) => !element.hasAttribute("disabled") && !element.getAttribute("aria-disabled"))
-      .filter((element) => /stop|cancel|generating/i.test(element.textContent || ""));
-    return models.length > count || controls.length > controlCount;
-  }, { selector: MODEL_RESPONSE_SELECTOR, count: baseline.count, controlCount: baseline.generationControlCount }, { timeout: 30000, polling: "raf" }).catch((error) => {
-    if (error.name === "TimeoutError") throw Object.assign(new Error("Gemini generation did not start."), { code: "TIMEOUT" });
-    throw error;
-  });
+  const deadline = Date.now() + 30000;
+  while (Date.now() <= deadline) {
+    if ((await getModelResponseEntries(page)).length > baseline.count ||
+        await generationControlCount(page) > baseline.generationControlCount) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw Object.assign(new Error("Gemini generation did not start."), { code: "TIMEOUT" });
 }
 
 export async function waitForGenerationFinish(page, baseline, startedWithControl) {
-  const response = page.locator(MODEL_RESPONSE_SELECTOR).nth(baseline.count);
   try {
-    await response.waitFor({ state: "attached", timeout: 90000 });
+    const deadline = Date.now() + 90000;
+    let response;
+    while (Date.now() <= deadline) {
+      response = (await getModelResponseEntries(page))[baseline.count];
+      if (response) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    if (!response) throw Object.assign(new Error("Timed out waiting for Gemini generation to finish."), { name: "TimeoutError" });
     if (startedWithControl) {
       const control = await generationControl(page);
-      if (control) await control.waitFor({ state: "hidden", timeout: 90000 });
+      if (control) {
+        while (Date.now() <= deadline && await control.isVisible().catch(() => false)) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+      }
       return;
     }
-    await page.waitForFunction(({ selector, count }) => {
-      const element = document.querySelectorAll(selector)[count];
-      if (!element) return false;
-      const current = (element.textContent || "").trim();
-      if (!current) return false;
-      const state = window.__geminiBridgeGenerationState ||= {};
-      if (state.text === current) return performance.now() - state.changedAt >= 400;
-      state.text = current;
-      state.changedAt = performance.now();
-      return false;
-    }, { selector: MODEL_RESPONSE_SELECTOR, count: baseline.count }, { timeout: 90000, polling: "raf" });
+    let previous = "";
+    let stableSince = 0;
+    while (Date.now() <= deadline) {
+      const currentResponse = (await getModelResponseEntries(page))[baseline.count];
+      const current = currentResponse ? await textOf(currentResponse) : "";
+      if (current) {
+        if (current === previous) {
+          if (!stableSince) stableSince = Date.now();
+          if (Date.now() - stableSince >= 400) return;
+        } else {
+          previous = current;
+          stableSince = Date.now();
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    throw Object.assign(new Error("Timed out waiting for Gemini generation to finish."), { name: "TimeoutError" });
   } catch (error) {
     if (error.name === "TimeoutError") throw Object.assign(new Error("Timed out waiting for Gemini generation to finish."), { code: "TIMEOUT" });
     throw error;
@@ -947,7 +979,6 @@ async function run(prompt) {
     await send.click();
     await waitForGenerationStart(page, baseline);
     const startedWithControl = Boolean(await generationControl(page));
-    await page.locator(MODEL_RESPONSE_SELECTOR).nth(baseline.count).waitFor({ state: "attached", timeout: 30000 });
     await waitForGenerationFinish(page, baseline, startedWithControl);
     return await extractResponse(page, baseline);
   } finally {

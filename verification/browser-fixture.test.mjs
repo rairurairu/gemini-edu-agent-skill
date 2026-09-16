@@ -42,7 +42,7 @@ test("local browser fixture waits for delayed streaming and extracts only the ne
       const appRoot = document.querySelector("ucs-standalone-app").attachShadow({ mode: "open" });
       appRoot.innerHTML = "<ucs-chat-landing></ucs-chat-landing>";
       const chatRoot = appRoot.querySelector("ucs-chat-landing").attachShadow({ mode: "open" });
-      chatRoot.innerHTML = "<ucs-search-bar></ucs-search-bar>";
+      chatRoot.innerHTML = "<main><div data-message-author-role='model'>Old response already on page</div></main><ucs-search-bar></ucs-search-bar>";
       const searchRoot = chatRoot.querySelector("ucs-search-bar").attachShadow({ mode: "open" });
       searchRoot.innerHTML = "<ucs-prosemirror-editor id='agent-search-prosemirror-editor'></ucs-prosemirror-editor><md-filled-tonal-icon-button></md-filled-tonal-icon-button>";
       const editorRoot = searchRoot.querySelector("ucs-prosemirror-editor").attachShadow({ mode: "open" });
@@ -59,7 +59,7 @@ test("local browser fixture waits for delayed streaming and extracts only the ne
         setTimeout(() => {
           const response = document.createElement("div");
           response.dataset.messageAuthorRole = "model";
-          document.querySelector("main").append(response);
+          chatRoot.querySelector("main").append(response);
           const parts = ["New ", "streamed ", "fixture response"];
           let index = 0;
           const timer = setInterval(() => {
