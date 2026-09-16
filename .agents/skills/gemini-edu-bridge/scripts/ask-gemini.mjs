@@ -105,6 +105,10 @@ export function isAuthenticationFlowHost(value) {
   return isRecognizedAuthHost(value) || isDuoAuthHost(value);
 }
 
+export function autoStaySignedInEnabled(value = process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN) {
+  return ["1", "true", "yes"].includes(String(value ?? "false").toLowerCase());
+}
+
 function authInteractionRequired(bodyText) {
   return /mfa|multi-factor|authenticator|verification code|security challenge|captcha|recaptcha|password reset|recovery code|security question|oauth consent/i.test(bodyText.slice(0, 10000));
 }
@@ -119,6 +123,76 @@ async function visibleUnique(page, selector) {
   return visible[0] || null;
 }
 
+async function exactInputControl(page, selector, expectedName) {
+  const locator = page.locator(selector);
+  const matches = [];
+  for (let index = 0; index < await locator.count(); index += 1) {
+    const control = locator.nth(index);
+    if (!await control.isVisible().catch(() => false) || !await control.isEnabled().catch(() => false)) continue;
+    const name = [
+      await control.getAttribute("aria-label").catch(() => null),
+      await control.getAttribute("value").catch(() => null),
+      await control.textContent().catch(() => null)
+    ].find((value) => typeof value === "string" && value.trim());
+    if (name?.trim() === expectedName) matches.push(control);
+  }
+  return matches;
+}
+
+export async function microsoftKmsiState(page) {
+  let parsed;
+  try { parsed = new URL(page.url()); } catch { return { state: "NOT_KMSI" }; }
+  if (parsed.protocol !== "https:" || parsed.hostname.toLowerCase() !== "login.microsoftonline.com") return { state: "NOT_KMSI" };
+  const bodyText = await page.locator("body").innerText().catch(() => "");
+  if (!/(?:^|\n)\s*Stay signed in\?\s*(?:\n|$)/i.test(bodyText)) return { state: "NOT_KMSI" };
+  const affirmative = await exactInputControl(page, "#idSIButton9", "Yes");
+  const negative = await exactInputControl(page, "#idBtn_Back", "No");
+  if (affirmative.length !== 1 || negative.length !== 1) return { state: "AMBIGUOUS" };
+  return { state: "KMSI_REQUIRED", control: affirmative[0] };
+}
+
+export async function acceptMicrosoftKmsiIfEnabled(page, trace = []) {
+  const state = await microsoftKmsiState(page);
+  if (state.state === "AMBIGUOUS") throw Object.assign(new Error("Microsoft KMSI controls are ambiguous."), { code: "AUTH_INTERACTION_REQUIRED" });
+  if (state.state !== "KMSI_REQUIRED") return false;
+  authTraceEvent(trace, "MICROSOFT_KMSI_REQUIRED");
+  if (!autoStaySignedInEnabled()) {
+    throw Object.assign(new Error("Microsoft is asking whether to stay signed in."), { code: "AUTH_KMSI_REQUIRED" });
+  }
+  await state.control.click();
+  authTraceEvent(trace, "MICROSOFT_KMSI_ACCEPTED");
+  return true;
+}
+
+export async function continueAfterMicrosoftKmsi(page, { progress, trace = [], timeoutMs = 15000 } = {}) {
+  try {
+    await acceptMicrosoftKmsiIfEnabled(page, trace);
+  } catch (error) {
+    error.authStage ||= "MICROSOFT_KMSI_REQUIRED";
+    error.authTrace ||= trace;
+    throw error;
+  }
+  const transition = await waitForAuthTransition(page, {
+    previousState: "MICROSOFT_KMSI_REQUIRED",
+    progress,
+    timeoutMs,
+    trace
+  });
+  if (transition.state === "AUTHENTICATED") return true;
+  if (transition.state === "STALLED" || transition.state === "MICROSOFT_KMSI_REQUIRED") {
+    throw Object.assign(new Error("Microsoft KMSI did not transition to Gemini Enterprise."), {
+      code: "AUTH_KMSI_STEP_STALLED",
+      authStage: "MICROSOFT_KMSI_REQUIRED",
+      authTrace: trace
+    });
+  }
+  throw Object.assign(new Error("Microsoft KMSI requires manual interaction to continue safely."), {
+    code: "AUTH_INTERACTION_REQUIRED",
+    authStage: "MICROSOFT_KMSI_REQUIRED",
+    authTrace: trace
+  });
+}
+
 export async function authenticationState(page, progress = { emailSubmitted: false, passwordSubmitted: false }) {
   if (isDuoAuthHost(page.url())) {
     const duoState = await duoTrustDeviceState(page);
@@ -129,6 +203,9 @@ export async function authenticationState(page, progress = { emailSubmitted: fal
   if (!isRecognizedAuthHost(page.url())) return { state: "UNKNOWN_HOST" };
   const bodyText = await page.locator("body").innerText().catch(() => "");
   if (authInteractionRequired(bodyText)) return { state: "INTERACTION_REQUIRED" };
+  const kmsi = await microsoftKmsiState(page);
+  if (kmsi.state === "KMSI_REQUIRED") return { state: "MICROSOFT_KMSI_REQUIRED", control: kmsi.control };
+  if (kmsi.state === "AMBIGUOUS") return { state: "INTERACTION_REQUIRED" };
   const email = await visibleUnique(page, 'input[type="email"][name="loginfmt"]');
   const password = await visibleUnique(page, 'input[type="password"][name="passwd"]');
   if (email && !progress.emailSubmitted) return { state: "EMAIL_REQUIRED", email, password };
@@ -419,6 +496,9 @@ export async function authenticateIfNeeded(page, credentialProvider = loadCreden
           continue;
         }
         throw Object.assign(new Error("Manual Duo MFA is required to continue authentication."), { code: "AUTH_INTERACTION_REQUIRED", authStage: "DUO_MFA_REQUIRED", authTrace });
+      }
+      if (transition.state === "MICROSOFT_KMSI_REQUIRED") {
+        return await continueAfterMicrosoftKmsi(page, { progress, trace: authTrace });
       }
       if (transition.state === "REJECTED") {
         throw Object.assign(new Error(`Microsoft ${stage.toLowerCase()} step was rejected.`), { code: `AUTH_${stage}_STEP_REJECTED`, authStage: `${stage}_TRANSITION_WAIT`, authTrace });

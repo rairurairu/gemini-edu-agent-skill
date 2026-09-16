@@ -22,6 +22,9 @@ import {
   duoTrustDeviceState,
   autoTrustDeviceEnabled,
   acceptDuoTrustDeviceIfEnabled,
+  microsoftKmsiState,
+  acceptMicrosoftKmsiIfEnabled,
+  continueAfterMicrosoftKmsi,
   isDuoAuthHost,
   manualMfaWaitMs,
   credentialProviderEnvironment,
@@ -89,6 +92,34 @@ function fakeDuoPage({ bodyText = "Approve the push notification to continue", u
     url: () => state.url,
     locator: (selector) => selector === "body" ? { innerText: async () => bodyText } : { count: async () => 0 },
     getByRole: (role, options) => role === "button" && options.name.test("Yes, this is my device") ? control : { count: async () => 0 }
+  };
+}
+
+function fakeKmsiPage({ bodyText = "Stay signed in?\nDon't show this again", affirmativeCount = 1, negativeCount = 1, transitions = true } = {}) {
+  const state = { url: "https://login.microsoftonline.com/common/SAS/EndAuth", clicks: 0, checkboxClicks: 0 };
+  const control = (selector, count, value, click) => ({
+    count: async () => count,
+    nth: () => ({
+      isVisible: async () => true,
+      isEnabled: async () => true,
+      getAttribute: async (name) => name === "value" ? value : null,
+      textContent: async () => "",
+      click: async () => click()
+    })
+  });
+  return {
+    state,
+    url: () => state.url,
+    locator: (selector) => {
+      if (selector === "body") return { innerText: async () => bodyText };
+      if (selector === "#idSIButton9") return control(selector, affirmativeCount, "Yes", () => {
+        state.clicks += 1;
+        if (transitions) state.url = "https://vertexaisearch.cloud.google/home";
+      });
+      if (selector === "#idBtn_Back") return control(selector, negativeCount, "No", () => { state.clicks += 100; });
+      if (selector === "#KmsiCheckboxField") return control(selector, 1, null, () => { state.checkboxClicks += 1; });
+      return control(selector, 0, null, () => {});
+    }
   };
 }
 
@@ -367,6 +398,93 @@ test("authenticationState uses progression to select password after email submis
   const page = fakeAuthPage({ emailCount: 1, passwordCount: 1 });
   assert.equal((await authenticationState(page, { emailSubmitted: false, passwordSubmitted: false })).state, "EMAIL_REQUIRED");
   assert.equal((await authenticationState(page, { emailSubmitted: true, passwordSubmitted: false })).state, "PASSWORD_REQUIRED");
+});
+
+test("real Microsoft KMSI fixture is positively identified", async () => {
+  const page = fakeKmsiPage();
+  const state = await microsoftKmsiState(page);
+  assert.equal(state.state, "KMSI_REQUIRED");
+  assert.equal((await authenticationState(page, { emailSubmitted: true, passwordSubmitted: true })).state, "MICROSOFT_KMSI_REQUIRED");
+});
+
+test("KMSI opt-in false fails without clicking Yes, No, or the checkbox", async () => {
+  const page = fakeKmsiPage();
+  const previous = process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN;
+  delete process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN;
+  try {
+    await assert.rejects(() => acceptMicrosoftKmsiIfEnabled(page, []), { code: "AUTH_KMSI_REQUIRED" });
+    assert.equal(page.state.clicks, 0);
+    assert.equal(page.state.checkboxClicks, 0);
+  } finally {
+    if (previous !== undefined) process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN = previous;
+  }
+});
+
+test("KMSI opt-in true clicks exactly one Yes and leaves No and checkbox untouched", async () => {
+  const page = fakeKmsiPage();
+  const previous = process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN;
+  process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN = "true";
+  try {
+    const trace = [];
+    assert.equal(await acceptMicrosoftKmsiIfEnabled(page, trace), true);
+    assert.equal(page.state.clicks, 1);
+    assert.equal(page.state.checkboxClicks, 0);
+    assert.deepEqual(trace, ["MICROSOFT_KMSI_REQUIRED", "MICROSOFT_KMSI_ACCEPTED"]);
+  } finally {
+    if (previous === undefined) delete process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN;
+    else process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN = previous;
+  }
+});
+
+test("generic Microsoft Yes page is not KMSI", async () => {
+  const page = fakeKmsiPage({ bodyText: "Continue with Yes", negativeCount: 0 });
+  assert.equal((await microsoftKmsiState(page)).state, "NOT_KMSI");
+});
+
+test("ambiguous KMSI affirmative controls fail closed", async () => {
+  const page = fakeKmsiPage({ affirmativeCount: 2 });
+  assert.equal((await microsoftKmsiState(page)).state, "AMBIGUOUS");
+  await assert.rejects(() => acceptMicrosoftKmsiIfEnabled(page), { code: "AUTH_INTERACTION_REQUIRED" });
+  assert.equal(page.state.clicks, 0);
+});
+
+test("MFA challenge overrides KMSI markers", async () => {
+  const page = fakeKmsiPage({ bodyText: "Stay signed in?\nMFA verification required" });
+  assert.equal((await authenticationState(page, { emailSubmitted: true, passwordSubmitted: true })).state, "INTERACTION_REQUIRED");
+});
+
+test("KMSI continuation reaches Gemini and emits authenticated trace", async () => {
+  const page = fakeKmsiPage();
+  const previous = process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN;
+  process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN = "true";
+  try {
+    const trace = [];
+    assert.equal(await continueAfterMicrosoftKmsi(page, {
+      progress: { emailSubmitted: true, passwordSubmitted: true },
+      trace,
+      timeoutMs: 1000
+    }), true);
+    assert.deepEqual(trace, ["MICROSOFT_KMSI_REQUIRED", "MICROSOFT_KMSI_ACCEPTED", "AUTHENTICATED_GEMINI"]);
+  } finally {
+    if (previous === undefined) delete process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN;
+    else process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN = previous;
+  }
+});
+
+test("KMSI continuation reports a bounded stall", async () => {
+  const page = fakeKmsiPage({ transitions: false });
+  const previous = process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN;
+  process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN = "true";
+  try {
+    await assert.rejects(() => continueAfterMicrosoftKmsi(page, {
+      progress: { emailSubmitted: true, passwordSubmitted: true },
+      trace: [],
+      timeoutMs: 120
+    }), { code: "AUTH_KMSI_STEP_STALLED" });
+  } finally {
+    if (previous === undefined) delete process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN;
+    else process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN = previous;
+  }
 });
 
 test("Microsoft auth with no fields is initializing, not interaction required", async () => {
