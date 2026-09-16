@@ -1037,7 +1037,9 @@ async function run(prompt) {
     if (!isAllowedHost(page.url())) throw Object.assign(new Error(`Gemini is on an unallowed host: ${hostnameOnly(page.url())}.`), { code: "HOST_NOT_ALLOWED" });
     const field = await waitForGeminiPromptReady(page);
     const baseline = await captureModelBaseline(page);
-    await field.fill(prompt);
+    await field.fill("");
+    await field.click();
+    await field.pressSequentially(prompt, { delay: 0 });
     const send = await waitForGeminiSubmitReady(page);
     await send.click();
     await waitForGenerationStart(page, baseline);
