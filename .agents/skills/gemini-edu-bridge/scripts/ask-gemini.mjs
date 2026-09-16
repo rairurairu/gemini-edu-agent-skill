@@ -999,11 +999,10 @@ async function run(prompt) {
 
   let browser;
   try {
-    try {
-      browser = await chromium.connectOverCDP(cdpUrl, { timeout: 10000 });
-    } catch (error) {
-      throw Object.assign(new Error(`CDP endpoint is unavailable: ${error.message}`), { code: "BROWSER_UNAVAILABLE" });
-    }
+    browser = await chromium.connectOverCDP(cdpUrl, { timeout: 10000 });
+  } catch (error) {
+    throw Object.assign(new Error(`CDP endpoint is unavailable: ${error.message}`), { code: "BROWSER_UNAVAILABLE" });
+  }
     const context = browser.contexts()[0];
     if (!context) throw Object.assign(new Error("No browser context is available."), { code: "BROWSER_CONTEXT_NOT_FOUND" });
     let page = await findUsableGeminiPage(context);
@@ -1046,9 +1045,6 @@ async function run(prompt) {
     const startedWithControl = Boolean(await generationControl(page));
     await waitForGenerationFinish(page, baseline, startedWithControl);
     return await extractResponse(page, baseline);
-  } finally {
-    await browser?._connection.close();
-  }
 }
 
 async function main() {
