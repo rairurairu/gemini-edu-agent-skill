@@ -25,6 +25,10 @@ import {
   microsoftKmsiState,
   acceptMicrosoftKmsiIfEnabled,
   continueAfterMicrosoftKmsi,
+  waitForPostKmsiTransition,
+  geminiWelcomeState,
+  acceptGeminiWelcomeIfNeeded,
+  autoDismissWelcomeEnabled,
   isDuoAuthHost,
   manualMfaWaitMs,
   credentialProviderEnvironment,
@@ -95,8 +99,8 @@ function fakeDuoPage({ bodyText = "Approve the push notification to continue", u
   };
 }
 
-function fakeKmsiPage({ bodyText = "Stay signed in?\nDon't show this again", affirmativeCount = 1, negativeCount = 1, transitions = true } = {}) {
-  const state = { url: "https://login.microsoftonline.com/common/SAS/EndAuth", clicks: 0, checkboxClicks: 0 };
+function fakeKmsiPage({ bodyText = "Stay signed in?\nDon't show this again", affirmativeCount = 1, negativeCount = 1, transitions = true, postUrls = null, clickFails = false } = {}) {
+  const state = { url: "https://login.microsoftonline.com/common/SAS/EndAuth", clicks: 0, checkboxClicks: 0, postUrls, postIndex: 0 };
   const control = (selector, count, value, click) => ({
     count: async () => count,
     nth: () => ({
@@ -104,22 +108,56 @@ function fakeKmsiPage({ bodyText = "Stay signed in?\nDon't show this again", aff
       isEnabled: async () => true,
       getAttribute: async (name) => name === "value" ? value : null,
       textContent: async () => "",
-      click: async () => click()
+      click: async () => {
+        if (clickFails) throw new Error("synthetic click failure");
+        await click();
+      }
     })
   });
   return {
     state,
-    url: () => state.url,
+    url: () => {
+      if (state.postUrls && state.clicks > 0) {
+        const value = state.postUrls[Math.min(state.postIndex++, state.postUrls.length - 1)];
+        return value;
+      }
+      return state.url;
+    },
     locator: (selector) => {
       if (selector === "body") return { innerText: async () => bodyText };
       if (selector === "#idSIButton9") return control(selector, affirmativeCount, "Yes", () => {
         state.clicks += 1;
-        if (transitions) state.url = "https://vertexaisearch.cloud.google/home";
+        if (transitions && !state.postUrls) state.url = "https://vertexaisearch.cloud.google/home";
       });
       if (selector === "#idBtn_Back") return control(selector, negativeCount, "No", () => { state.clicks += 100; });
       if (selector === "#KmsiCheckboxField") return control(selector, 1, null, () => { state.checkboxClicks += 1; });
       return control(selector, 0, null, () => {});
     }
+  };
+}
+
+function fakeWelcomePage({ host = "vertexaisearch.cloud.google", bodyText = "Welcome to Gemini Enterprise!", controlCount = 1, transitions = true } = {}) {
+  const state = { url: `https://${host}/home`, clicks: 0, bodyText };
+  const control = {
+    count: async () => controlCount,
+    nth: () => ({
+      isVisible: async () => true,
+      isEnabled: async () => true,
+      click: async () => { state.clicks += 1; if (transitions) state.bodyText = "Gemini chat"; }
+    })
+  };
+  const dialog = {
+    count: async () => 1,
+    nth: () => ({
+      isVisible: async () => true,
+      innerText: async () => state.bodyText,
+      getByRole: (role, options) => role === "button" && options.name.test("Get started") ? control : { count: async () => 0 }
+    })
+  };
+  return {
+    state,
+    url: () => state.url,
+    locator: (selector) => selector === "dialog, [role='dialog']" ? dialog : { count: async () => 0 }
   };
 }
 
@@ -464,7 +502,7 @@ test("KMSI continuation reaches Gemini and emits authenticated trace", async () 
       trace,
       timeoutMs: 1000
     }), true);
-    assert.deepEqual(trace, ["MICROSOFT_KMSI_REQUIRED", "MICROSOFT_KMSI_ACCEPTED", "AUTHENTICATED_GEMINI"]);
+    assert.deepEqual(trace, ["MICROSOFT_KMSI_REQUIRED", "MICROSOFT_KMSI_ACCEPTED", "MICROSOFT_KMSI_TRANSITION_WAIT", "AUTHENTICATED_GEMINI"]);
   } finally {
     if (previous === undefined) delete process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN;
     else process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN = previous;
@@ -485,6 +523,94 @@ test("KMSI continuation reports a bounded stall", async () => {
     if (previous === undefined) delete process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN;
     else process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN = previous;
   }
+});
+
+test("KMSI click records acceptance before transient redirect and reaches Gemini", async () => {
+  const page = fakeKmsiPage({
+    postUrls: ["https://transient.example/redirect", "https://vertexaisearch.cloud.google/home"]
+  });
+  const previous = process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN;
+  process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN = "true";
+  try {
+    const trace = [];
+    assert.equal(await continueAfterMicrosoftKmsi(page, {
+      progress: { emailSubmitted: true, passwordSubmitted: true },
+      trace,
+      timeoutMs: 1000
+    }), true);
+    assert.deepEqual(trace, [
+      "MICROSOFT_KMSI_REQUIRED",
+      "MICROSOFT_KMSI_ACCEPTED",
+      "MICROSOFT_KMSI_TRANSITION_WAIT",
+      "AUTHENTICATED_GEMINI"
+    ]);
+  } finally {
+    if (previous === undefined) delete process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN;
+    else process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN = previous;
+  }
+});
+
+test("failed KMSI click does not emit acceptance", async () => {
+  const page = fakeKmsiPage({ clickFails: true });
+  const previous = process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN;
+  process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN = "true";
+  try {
+    const trace = [];
+    await assert.rejects(() => acceptMicrosoftKmsiIfEnabled(page, trace));
+    assert.deepEqual(trace, ["MICROSOFT_KMSI_REQUIRED"]);
+  } finally {
+    if (previous === undefined) delete process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN;
+    else process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN = previous;
+  }
+});
+
+test("stable unsupported KMSI destination has a distinct error", async () => {
+  const page = fakeKmsiPage({ postUrls: ["https://unsupported.example/redirect"] });
+  const previous = process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN;
+  process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN = "true";
+  try {
+    await assert.rejects(() => continueAfterMicrosoftKmsi(page, {
+      progress: { emailSubmitted: true, passwordSubmitted: true },
+      trace: [],
+      timeoutMs: 120
+    }), { code: "AUTH_KMSI_UNKNOWN_DESTINATION" });
+  } finally {
+    if (previous === undefined) delete process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN;
+    else process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN = previous;
+  }
+});
+
+test("Gemini welcome requires the exact dialog marker and Get started action", async () => {
+  const page = fakeWelcomePage();
+  assert.equal((await geminiWelcomeState(page)).state, "GEMINI_WELCOME_REQUIRED");
+  const trace = [];
+  assert.equal(await acceptGeminiWelcomeIfNeeded(page, trace), true);
+  assert.equal(page.state.clicks, 1);
+  assert.deepEqual(trace, ["GEMINI_WELCOME_REQUIRED", "GEMINI_WELCOME_ACCEPTED"]);
+});
+
+test("welcome auto-dismiss can be disabled without clicking", async () => {
+  const page = fakeWelcomePage();
+  const previous = process.env.GEMINI_BRIDGE_AUTO_DISMISS_WELCOME;
+  process.env.GEMINI_BRIDGE_AUTO_DISMISS_WELCOME = "false";
+  try {
+    assert.equal(autoDismissWelcomeEnabled(), false);
+    await assert.rejects(() => acceptGeminiWelcomeIfNeeded(page), { code: "GEMINI_WELCOME_REQUIRED" });
+    assert.equal(page.state.clicks, 0);
+  } finally {
+    if (previous === undefined) delete process.env.GEMINI_BRIDGE_AUTO_DISMISS_WELCOME;
+    else process.env.GEMINI_BRIDGE_AUTO_DISMISS_WELCOME = previous;
+  }
+});
+
+test("welcome rejects wrong hosts, generic text, and ambiguous controls", async () => {
+  assert.equal((await geminiWelcomeState(fakeWelcomePage({ host: "gemini.ust.hk" }))).state, "NOT_WELCOME");
+  assert.equal((await geminiWelcomeState(fakeWelcomePage({ bodyText: "Get started" }))).state, "NOT_WELCOME");
+  assert.equal((await geminiWelcomeState(fakeWelcomePage({ controlCount: 2 }))).state, "AMBIGUOUS");
+});
+
+test("authenticated Gemini without welcome proceeds normally", async () => {
+  assert.equal((await geminiWelcomeState(fakeWelcomePage({ bodyText: "Gemini chat" }))).state, "NOT_WELCOME");
 });
 
 test("Microsoft auth with no fields is initializing, not interaction required", async () => {

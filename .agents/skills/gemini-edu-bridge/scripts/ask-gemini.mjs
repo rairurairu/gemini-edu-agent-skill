@@ -109,6 +109,10 @@ export function autoStaySignedInEnabled(value = process.env.GEMINI_BRIDGE_AUTO_S
   return ["1", "true", "yes"].includes(String(value ?? "false").toLowerCase());
 }
 
+export function autoDismissWelcomeEnabled(value = process.env.GEMINI_BRIDGE_AUTO_DISMISS_WELCOME) {
+  return !["0", "false", "no"].includes(String(value ?? "true").toLowerCase());
+}
+
 function authInteractionRequired(bodyText) {
   return /mfa|multi-factor|authenticator|verification code|security challenge|captcha|recaptcha|password reset|recovery code|security question|oauth consent/i.test(bodyText.slice(0, 10000));
 }
@@ -159,9 +163,33 @@ export async function acceptMicrosoftKmsiIfEnabled(page, trace = []) {
   if (!autoStaySignedInEnabled()) {
     throw Object.assign(new Error("Microsoft is asking whether to stay signed in."), { code: "AUTH_KMSI_REQUIRED" });
   }
-  await state.control.click();
+  await state.control.click({ noWaitAfter: true });
   authTraceEvent(trace, "MICROSOFT_KMSI_ACCEPTED");
   return true;
+}
+
+export async function waitForPostKmsiTransition(page, { progress, trace = [], timeoutMs = 15000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  authTraceEvent(trace, "MICROSOFT_KMSI_TRANSITION_WAIT");
+  let lastUnknownHost = null;
+  while (Date.now() < deadline) {
+    const currentUrl = page.url();
+    if (isAllowedHost(currentUrl) && new URL(currentUrl).hostname.toLowerCase() !== HKUST_HOST) {
+      authTraceEvent(trace, "AUTHENTICATED_GEMINI");
+      return { state: "AUTHENTICATED" };
+    }
+    if (isDuoAuthHost(currentUrl)) return authenticationState(page, progress);
+    if (isRecognizedAuthHost(currentUrl)) {
+      const current = await authenticationState(page, progress);
+      if (current.state === "MICROSOFT_KMSI_REQUIRED") return { state: "STALLED" };
+      if (current.state !== "PENDING") return current;
+    } else if (/^https?:\/\//i.test(currentUrl)) {
+      lastUnknownHost = hostnameOnly(currentUrl);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  if (lastUnknownHost) return { state: "UNKNOWN_DESTINATION" };
+  return { state: "STALLED" };
 }
 
 export async function continueAfterMicrosoftKmsi(page, { progress, trace = [], timeoutMs = 15000 } = {}) {
@@ -172,17 +200,23 @@ export async function continueAfterMicrosoftKmsi(page, { progress, trace = [], t
     error.authTrace ||= trace;
     throw error;
   }
-  const transition = await waitForAuthTransition(page, {
-    previousState: "MICROSOFT_KMSI_REQUIRED",
+  const transition = await waitForPostKmsiTransition(page, {
     progress,
     timeoutMs,
     trace
   });
   if (transition.state === "AUTHENTICATED") return true;
-  if (transition.state === "STALLED" || transition.state === "MICROSOFT_KMSI_REQUIRED") {
+  if (transition.state === "STALLED") {
     throw Object.assign(new Error("Microsoft KMSI did not transition to Gemini Enterprise."), {
       code: "AUTH_KMSI_STEP_STALLED",
       authStage: "MICROSOFT_KMSI_REQUIRED",
+      authTrace: trace
+    });
+  }
+  if (transition.state === "UNKNOWN_DESTINATION") {
+    throw Object.assign(new Error("Microsoft KMSI reached an unsupported destination."), {
+      code: "AUTH_KMSI_UNKNOWN_DESTINATION",
+      authStage: "MICROSOFT_KMSI_TRANSITION_WAIT",
       authTrace: trace
     });
   }
@@ -191,6 +225,47 @@ export async function continueAfterMicrosoftKmsi(page, { progress, trace = [], t
     authStage: "MICROSOFT_KMSI_REQUIRED",
     authTrace: trace
   });
+}
+
+async function exactWelcomeControls(dialog) {
+  const controls = [];
+  for (const role of ["button", "link"]) {
+    const locator = dialog.getByRole(role, { name: /^Get started$/i });
+    for (let index = 0; index < await locator.count(); index += 1) {
+      const control = locator.nth(index);
+      if (await control.isVisible().catch(() => false) && await control.isEnabled().catch(() => false)) controls.push(control);
+    }
+  }
+  return controls;
+}
+
+export async function geminiWelcomeState(page) {
+  let parsed;
+  try { parsed = new URL(page.url()); } catch { return { state: "NOT_WELCOME" }; }
+  if (parsed.protocol !== "https:" || !isAllowedHost(parsed) || parsed.hostname.toLowerCase() !== "vertexaisearch.cloud.google") return { state: "NOT_WELCOME" };
+  const dialogs = page.locator("dialog, [role='dialog']");
+  const matches = [];
+  for (let index = 0; index < await dialogs.count(); index += 1) {
+    const dialog = dialogs.nth(index);
+    if (!await dialog.isVisible().catch(() => false)) continue;
+    const text = await dialog.innerText().catch(() => "");
+    if (/^Welcome to Gemini Enterprise!$/im.test(text.trim())) matches.push(dialog);
+  }
+  if (matches.length !== 1) return matches.length > 1 ? { state: "AMBIGUOUS" } : { state: "NOT_WELCOME" };
+  const controls = await exactWelcomeControls(matches[0]);
+  if (controls.length !== 1) return { state: "AMBIGUOUS" };
+  return { state: "GEMINI_WELCOME_REQUIRED", control: controls[0] };
+}
+
+export async function acceptGeminiWelcomeIfNeeded(page, trace = []) {
+  const state = await geminiWelcomeState(page);
+  if (state.state === "NOT_WELCOME") return false;
+  if (state.state === "AMBIGUOUS") throw Object.assign(new Error("Gemini welcome onboarding is ambiguous."), { code: "GEMINI_WELCOME_REQUIRED" });
+  authTraceEvent(trace, "GEMINI_WELCOME_REQUIRED");
+  if (!autoDismissWelcomeEnabled()) throw Object.assign(new Error("Gemini welcome onboarding requires manual interaction."), { code: "GEMINI_WELCOME_REQUIRED" });
+  await state.control.click();
+  authTraceEvent(trace, "GEMINI_WELCOME_ACCEPTED");
+  return true;
 }
 
 export async function authenticationState(page, progress = { emailSubmitted: false, passwordSubmitted: false }) {
@@ -801,6 +876,7 @@ async function run(prompt) {
       });
     }
     await authenticateIfNeeded(page);
+    await acceptGeminiWelcomeIfNeeded(page);
     const pageBody = await page.locator("body").innerText().catch(() => "");
     if (isProviderSignInPage(page.url(), pageBody)) throw Object.assign(new Error("The dedicated browser is on a Workforce Identity provider sign-in page; complete the HKUST flow manually."), { code: "PROVIDER_SIGN_IN" });
     if (isAuthenticationRequired(page.url(), pageBody)) throw Object.assign(new Error("The dedicated browser requires manual HKUST authentication."), { code: "AUTH_REQUIRED" });

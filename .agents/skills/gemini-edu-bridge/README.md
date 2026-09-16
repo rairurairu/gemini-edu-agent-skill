@@ -25,6 +25,9 @@ node scripts/launch-browser.mjs
 # $env:GEMINI_BRIDGE_AUTO_TRUST_DEVICE = "true"
 # Microsoft "Stay signed in?" continuation is manual by default:
 # $env:GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN = "true"
+# Fresh dedicated profiles may show the Gemini onboarding modal; it is
+# dismissed by default:
+# $env:GEMINI_BRIDGE_AUTO_DISMISS_WELCOME = "false"
 node scripts/doctor.mjs
 Get-Content request.txt | node scripts/ask-gemini.mjs --stdin --mode handoff
 ```
@@ -32,3 +35,5 @@ Get-Content request.txt | node scripts/ask-gemini.mjs --stdin --mode handoff
 The scripts never export browser state. Credential login is opt-in and Windows-only: the provisioning helper stores the email and a DPAPI-encrypted password outside the repository under `%USERPROFILE%\\.gemini-edu-bridge\\credentials\\hkust.json`; MFA, CAPTCHA, and unexpected authentication states stop for manual interaction. Existing authenticated application pages are reused as-is, including runtime URLs created by Gemini; those URLs are never persisted. See `references/` for UI assumptions, security rules, troubleshooting, and agent-specific installation.
 
 `GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN` defaults to `false`. When enabled, it continues only the verified Microsoft `Stay signed in?` page using its exact affirmative control. It does not automate MFA, consent, security-info enrollment, recovery, or password reset.
+
+Fresh dedicated profiles may display `Welcome to Gemini Enterprise!`. `GEMINI_BRIDGE_AUTO_DISMISS_WELCOME` defaults to `true` and clicks only the exact `Get started` action inside the positively identified onboarding dialog. Set it to `false` to require manual continuation; generic onboarding controls are never clicked.
