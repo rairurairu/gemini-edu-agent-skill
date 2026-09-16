@@ -993,6 +993,15 @@ export async function waitForGenerationFinish(page, baseline, startedWithControl
   }
 }
 
+async function returnToGeminiLanding(page) {
+  const current = new URL(page.url());
+  if (current.hostname.toLowerCase() !== "vertexaisearch.cloud.google") return;
+  const sessionMarker = current.pathname.indexOf("/r/session/");
+  if (sessionMarker < 0) return;
+  current.pathname = current.pathname.slice(0, sessionMarker);
+  await page.goto(current.href, { waitUntil: "domcontentloaded", timeout: 30000 });
+}
+
 async function run(prompt) {
   const cdpUrl = process.env.GEMINI_BRIDGE_CDP_URL || DEFAULT_CDP;
   const entryUrl = validateEntryUrl();
@@ -1044,7 +1053,9 @@ async function run(prompt) {
     await waitForGenerationStart(page, baseline);
     const startedWithControl = Boolean(await generationControl(page));
     await waitForGenerationFinish(page, baseline, startedWithControl);
-    return await extractResponse(page, baseline);
+    const response = await extractResponse(page, baseline);
+    await returnToGeminiLanding(page);
+    return response;
 }
 
 async function main() {
