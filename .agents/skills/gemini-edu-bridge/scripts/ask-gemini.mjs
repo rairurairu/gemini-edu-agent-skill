@@ -248,6 +248,17 @@ async function exactWelcomeControls(dialog) {
       if (await control.isVisible().catch(() => false) && await control.isEnabled().catch(() => false)) controls.push(control);
     }
   }
+  if (typeof dialog.locator === "function") {
+    const custom = dialog.locator("md-text-button");
+    for (let index = 0; index < await custom.count(); index += 1) {
+      const control = custom.nth(index);
+      if (
+        /^Get started$/i.test((await control.innerText().catch(() => "")).trim()) &&
+        await control.isVisible().catch(() => false) &&
+        await control.isEnabled().catch(() => false)
+      ) controls.push(control);
+    }
+  }
   return controls;
 }
 
@@ -262,6 +273,16 @@ export async function geminiWelcomeState(page) {
     if (!await dialog.isVisible().catch(() => false)) continue;
     const text = await dialog.innerText().catch(() => "");
     if (/^Welcome to Gemini Enterprise!$/im.test(text.trim())) matches.push(dialog);
+  }
+  const app = page.locator("ucs-standalone-app");
+  if (typeof app.locator === "function") {
+    const shadowDialog = app.locator("ucs-welcome-dialog").locator("md-dialog");
+    for (let index = 0; index < await shadowDialog.count(); index += 1) {
+      const dialog = shadowDialog.nth(index);
+      if (!await dialog.isVisible().catch(() => false)) continue;
+      const text = await dialog.innerText().catch(() => "");
+      if (/^Welcome to Gemini Enterprise!$/im.test(text.trim())) matches.push(dialog);
+    }
   }
   if (matches.length !== 1) return matches.length > 1 ? { state: "AMBIGUOUS" } : { state: "NOT_WELCOME" };
   const controls = await exactWelcomeControls(matches[0]);
