@@ -300,6 +300,15 @@ async function isRecognizedGeminiApplication(page) {
   return Boolean(await hasPromptField(page));
 }
 
+async function waitForRecognizedGeminiApplication(page, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() <= deadline) {
+    if (await isRecognizedGeminiApplication(page)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return false;
+}
+
 export async function acceptGeminiWelcomeIfNeeded(page, trace = []) {
   const state = await geminiWelcomeState(page);
   if (state.state === "NOT_WELCOME") return false;
@@ -569,6 +578,10 @@ export async function authenticateIfNeeded(page, credentialProvider = loadCreden
     for (let step = 0; step < 8; step += 1) {
       const state = await authenticationState(page, progress);
       authTraceEvent(authTrace, state.state);
+      if (state.state === "PENDING" && await waitForRecognizedGeminiApplication(page)) {
+        authTraceEvent(authTrace, "AUTHENTICATED_GEMINI");
+        return true;
+      }
       if (state.state === "UNKNOWN_HOST" || state.state === "INTERACTION_REQUIRED" || state.state === "PENDING") {
         throw Object.assign(new Error("Manual authentication is required for this sign-in state."), { code: "AUTH_INTERACTION_REQUIRED", authStage: state.state, authTrace });
       }
