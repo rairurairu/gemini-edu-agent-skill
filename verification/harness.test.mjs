@@ -509,6 +509,24 @@ test("KMSI continuation reaches Gemini and emits authenticated trace", async () 
   }
 });
 
+test("top-level authenticateIfNeeded routes KMSI before password continuation", async () => {
+  const page = fakeKmsiPage();
+  const previousLogin = process.env.GEMINI_BRIDGE_AUTO_LOGIN;
+  const previousKmsi = process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN;
+  process.env.GEMINI_BRIDGE_AUTO_LOGIN = "true";
+  process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN = "true";
+  try {
+    assert.equal(await authenticateIfNeeded(page, async () => ({ email: "synthetic@example.test", password: "synthetic-password" })), true);
+    assert.equal(page.state.clicks, 1);
+    assert.equal(page.state.checkboxClicks, 0);
+  } finally {
+    if (previousLogin === undefined) delete process.env.GEMINI_BRIDGE_AUTO_LOGIN;
+    else process.env.GEMINI_BRIDGE_AUTO_LOGIN = previousLogin;
+    if (previousKmsi === undefined) delete process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN;
+    else process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN = previousKmsi;
+  }
+});
+
 test("KMSI continuation reports a bounded stall", async () => {
   const page = fakeKmsiPage({ transitions: false });
   const previous = process.env.GEMINI_BRIDGE_AUTO_STAY_SIGNED_IN;

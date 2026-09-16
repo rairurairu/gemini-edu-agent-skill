@@ -371,7 +371,7 @@ export async function waitForAuthReady(page, { progress, trace = [], timeoutMs =
   authTraceEvent(trace, "AUTH_PAGE_INITIALIZING");
   while (Date.now() < deadline) {
     const state = await authenticationState(page, progress);
-    if (state.state === "EMAIL_REQUIRED" || state.state === "PASSWORD_REQUIRED") return state;
+    if (state.state === "EMAIL_REQUIRED" || state.state === "PASSWORD_REQUIRED" || state.state === "MICROSOFT_KMSI_REQUIRED") return state;
     if (state.state === "INTERACTION_REQUIRED") return state;
     authTraceEvent(trace, "AUTH_PAGE_INITIALIZING");
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -527,6 +527,9 @@ export async function authenticateIfNeeded(page, credentialProvider = loadCreden
       authTraceEvent(authTrace, state.state);
       if (state.state === "UNKNOWN_HOST" || state.state === "INTERACTION_REQUIRED" || state.state === "PENDING") {
         throw Object.assign(new Error("Manual authentication is required for this sign-in state."), { code: "AUTH_INTERACTION_REQUIRED", authStage: state.state, authTrace });
+      }
+      if (state.state === "MICROSOFT_KMSI_REQUIRED") {
+        return await continueAfterMicrosoftKmsi(page, { progress, trace: authTrace });
       }
       if (state.state === "EMAIL_REQUIRED") {
         await state.email.fill(credentials.email);
