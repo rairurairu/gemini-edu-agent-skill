@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -28,6 +28,15 @@ if (!executable) {
   process.exit(1);
 }
 mkdirSync(profile, { recursive: true });
+const preferencesPath = join(profile, "Default", "Preferences");
+mkdirSync(join(profile, "Default"), { recursive: true });
+let preferences = {};
+if (existsSync(preferencesPath)) {
+  try { preferences = JSON.parse(readFileSync(preferencesPath, "utf8")); } catch { preferences = {}; }
+}
+preferences.credentials_enable_service = false;
+preferences.profile = { ...(preferences.profile || {}), password_manager_enabled: false };
+writeFileSync(preferencesPath, JSON.stringify(preferences));
 const child = spawn(executable, [`--remote-debugging-port=${port}`, "--remote-debugging-address=127.0.0.1", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", entryUrl.href], { detached: true, stdio: "ignore" });
 child.unref();
 console.log(JSON.stringify({ ok: true, executable, profile, cdpUrl: `http://127.0.0.1:${port}`, entryHost: entryUrl.hostname, message: "Authenticate manually in the dedicated HKUST browser." }));

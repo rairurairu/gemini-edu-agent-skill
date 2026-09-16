@@ -19,6 +19,9 @@ import {
   authTraceEvent,
   autoLoginEnabled,
   duoMfaRequired,
+  duoTrustDeviceState,
+  autoTrustDeviceEnabled,
+  acceptDuoTrustDeviceIfEnabled,
   isDuoAuthHost,
   manualMfaWaitMs,
   credentialProviderEnvironment,
@@ -72,6 +75,20 @@ function fakeTermsPage({ url = "https://gemini.ust.hk/", bodyText = "HKUST Gemin
       : role === "button" && buttonName && options.name.test(buttonName)
         ? control(buttons, buttonName)
         : control(0, null)
+  };
+}
+
+function fakeDuoPage({ bodyText = "Approve the push notification to continue", url = "https://api-84f626fe.duosecurity.com/login" } = {}) {
+  const state = { url, clicks: 0 };
+  const control = {
+    count: async () => 1,
+    nth: () => ({ isVisible: async () => true, isEnabled: async () => true, click: async () => { state.clicks += 1; state.url = "https://login.microsoftonline.com/common"; } })
+  };
+  return {
+    state,
+    url: () => state.url,
+    locator: (selector) => selector === "body" ? { innerText: async () => bodyText } : { count: async () => 0 },
+    getByRole: (role, options) => role === "button" && options.name.test("Yes, this is my device") ? control : { count: async () => 0 }
   };
 }
 
@@ -394,6 +411,27 @@ test("Duo MFA classification is read-only and wait zero fails closed", async () 
   assert.equal(result.state, "INTERACTION_REQUIRED");
   assert.deepEqual(trace, ["DUO_MFA_REQUIRED"]);
   assert.equal(page.state.clicks, 0);
+});
+
+test("Duo trust-device state is recognized on the same Duo host", async () => {
+  const page = fakeDuoPage({ bodyText: "Yes, this is my device\nNo, other people use this device" });
+  const state = await duoTrustDeviceState(page);
+  assert.equal(state.state, "TRUST_DEVICE_REQUIRED");
+  assert.equal(page.state.clicks, 0);
+});
+
+test("Duo trust-device requires opt-in and clicks one exact affirmative control", async () => {
+  const page = fakeDuoPage({ bodyText: "Yes, this is my device\nNo, other people use this device" });
+  const previous = process.env.GEMINI_BRIDGE_AUTO_TRUST_DEVICE;
+  await assert.rejects(() => acceptDuoTrustDeviceIfEnabled(page), { code: "AUTH_TRUST_DEVICE_REQUIRED" });
+  assert.equal(page.state.clicks, 0);
+  process.env.GEMINI_BRIDGE_AUTO_TRUST_DEVICE = "true";
+  const trace = [];
+  assert.equal(await acceptDuoTrustDeviceIfEnabled(page, trace), true);
+  assert.equal(page.state.clicks, 1);
+  assert.deepEqual(trace, ["DUO_MFA_COMPLETED", "DUO_TRUST_DEVICE_REQUIRED", "DUO_TRUST_DEVICE_ACCEPTED"]);
+  if (previous === undefined) delete process.env.GEMINI_BRIDGE_AUTO_TRUST_DEVICE;
+  else process.env.GEMINI_BRIDGE_AUTO_TRUST_DEVICE = previous;
 });
 
 test("Duo manual MFA wait is bounded and resumes after host transition", async () => {

@@ -20,6 +20,9 @@ node scripts/launch-browser.mjs
 # Duo MFA is never automated. To leave the browser open while a user
 # completes MFA manually, set a bounded wait in milliseconds:
 # $env:GEMINI_BRIDGE_MANUAL_MFA_WAIT_MS = "120000"
+# After manual Duo MFA, trust-device confirmation remains manual by default.
+# Opt in only after reviewing the exact Duo trust page:
+# $env:GEMINI_BRIDGE_AUTO_TRUST_DEVICE = "true"
 node scripts/doctor.mjs
 Get-Content request.txt | node scripts/ask-gemini.mjs --stdin --mode handoff
 ```

@@ -146,8 +146,46 @@ export function manualMfaWaitMs(value = process.env.GEMINI_BRIDGE_MANUAL_MFA_WAI
   return Number.isFinite(parsed) && parsed > 0 ? Math.min(parsed, 300000) : 0;
 }
 
+export function autoTrustDeviceEnabled(value = process.env.GEMINI_BRIDGE_AUTO_TRUST_DEVICE) {
+  return ["1", "true", "yes"].includes(String(value ?? "false").toLowerCase());
+}
+
 export function duoMfaRequired(bodyText = "") {
   return /multi[- ]factor|two[- ]factor|authentication required|approve|push notification|verification code|passcode|mfa/i.test(bodyText.slice(0, 10000));
+}
+
+async function exactDuoTrustControls(page) {
+  const name = /^Yes, this is my device$/i;
+  const controls = [];
+  for (const role of ["button", "link"]) {
+    const locator = page.getByRole(role, { name });
+    for (let index = 0; index < await locator.count(); index += 1) {
+      const control = locator.nth(index);
+      if (await control.isVisible().catch(() => false) && await control.isEnabled().catch(() => false)) controls.push(control);
+    }
+  }
+  return controls;
+}
+
+export async function duoTrustDeviceState(page) {
+  if (!isDuoAuthHost(page.url())) return { state: "NOT_DUO" };
+  const bodyText = await page.locator("body").innerText().catch(() => "");
+  if (duoMfaRequired(bodyText)) return { state: "MFA_REQUIRED" };
+  const hasNegativeMarker = /No, other people use this device/i.test(bodyText);
+  const controls = await exactDuoTrustControls(page);
+  if (hasNegativeMarker && controls.length === 1) return { state: "TRUST_DEVICE_REQUIRED", control: controls[0] };
+  return { state: "MFA_REQUIRED" };
+}
+
+export async function acceptDuoTrustDeviceIfEnabled(page, trace = []) {
+  const state = await duoTrustDeviceState(page);
+  if (state.state !== "TRUST_DEVICE_REQUIRED") return false;
+  authTraceEvent(trace, "DUO_MFA_COMPLETED");
+  authTraceEvent(trace, "DUO_TRUST_DEVICE_REQUIRED");
+  if (!autoTrustDeviceEnabled()) throw Object.assign(new Error("Duo trust-device confirmation requires manual interaction."), { code: "AUTH_TRUST_DEVICE_REQUIRED" });
+  await state.control.click();
+  authTraceEvent(trace, "DUO_TRUST_DEVICE_ACCEPTED");
+  return true;
 }
 
 export async function waitForManualDuoMfa(page, { trace = [], timeoutMs = manualMfaWaitMs() } = {}) {
@@ -158,6 +196,11 @@ export async function waitForManualDuoMfa(page, { trace = [], timeoutMs = manual
     if (!isDuoAuthHost(page.url())) {
       authTraceEvent(trace, "DUO_MFA_COMPLETED");
       return { state: "COMPLETED" };
+    }
+    const duoState = await duoTrustDeviceState(page);
+    if (duoState.state === "TRUST_DEVICE_REQUIRED") {
+      authTraceEvent(trace, "DUO_MFA_COMPLETED");
+      return { state: "TRUST_DEVICE_REQUIRED", control: duoState.control };
     }
     await page.locator("body").innerText().catch(() => "");
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -345,6 +388,23 @@ export async function authenticateIfNeeded(page, credentialProvider = loadCreden
       if (transition.state === "DUO_MFA_REQUIRED") {
         const mfa = await waitForManualDuoMfa(page, { trace: authTrace });
         if (mfa.state === "COMPLETED") continue;
+        if (mfa.state === "TRUST_DEVICE_REQUIRED") {
+          authTraceEvent(authTrace, "DUO_TRUST_DEVICE_REQUIRED");
+          if (!autoTrustDeviceEnabled()) {
+            throw Object.assign(new Error("Duo trust-device confirmation requires manual interaction."), { code: "AUTH_TRUST_DEVICE_REQUIRED", authStage: "DUO_TRUST_DEVICE_REQUIRED", authTrace });
+          }
+          await mfa.control.click();
+          authTraceEvent(authTrace, "DUO_TRUST_DEVICE_ACCEPTED");
+          const trustDeadline = Date.now() + 15000;
+          while (Date.now() < trustDeadline) {
+            if (!isDuoAuthHost(page.url())) break;
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+          if (isDuoAuthHost(page.url())) {
+            throw Object.assign(new Error("Duo trust-device confirmation did not transition."), { code: "AUTH_TRUST_DEVICE_REQUIRED", authStage: "DUO_TRUST_DEVICE_REQUIRED", authTrace });
+          }
+          continue;
+        }
         throw Object.assign(new Error("Manual Duo MFA is required to continue authentication."), { code: "AUTH_INTERACTION_REQUIRED", authStage: "DUO_MFA_REQUIRED", authTrace });
       }
       if (transition.state === "REJECTED") {
