@@ -2,7 +2,8 @@
   "name": "gemini-edu-agent-skill",
   "version": "0.1.0",
   "private": true,
-  "description": "Private portable Agent Skill for HKUST Gemini Enterprise EDU.",
+  "license": "MIT",
+  "description": "Portable Agent Skill bridging browser-only Gemini Enterprise EDU subscriptions into local coding agents via a single-JSON Playwright CDP CLI.",
   "type": "module",
   "workspaces": [
     ".agents/skills/gemini-edu-bridge"

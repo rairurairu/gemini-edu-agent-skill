@@ -1,6 +1,7 @@
 ---
 name: gemini-edu-bridge
-description: Delegate large-context analysis to a manually authenticated HKUST Gemini Enterprise EDU browser session through a deterministic local Node.js CLI.
+description: Send oversized or web-grounded analysis to institutional Gemini Enterprise (EDU) via a local Playwright CDP CLI: huge logs, specs, diffs, multi-doc summaries, cited research, context compression. Needs a manually authenticated Chrome (launch-browser.mjs). Not for repo edits, local tests, or secrets.
+license: MIT
 ---
 
 # Gemini EDU Bridge

@@ -2,7 +2,8 @@
   "name": "gemini-edu-bridge",
   "version": "0.1.0",
   "private": true,
-  "description": "Portable Playwright bridge for manually authenticated HKUST Gemini Enterprise EDU.",
+  "license": "MIT",
+  "description": "Portable Playwright CDP bridge for browser-only Gemini Enterprise EDU subscriptions.",
   "type": "module",
   "scripts": {
     "install-browser": "node scripts/install.mjs",
