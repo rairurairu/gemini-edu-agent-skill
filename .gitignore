@@ -23,6 +23,7 @@ cookies*.sqlite
 *cookie*
 *token*
 *session*
+!.agents/skills/gemini-edu-bridge/scripts/session.mjs
 *storage-state*
 
 # Dedicated browser profiles and Playwright artifacts
